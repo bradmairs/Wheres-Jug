@@ -40,16 +40,19 @@ Open the site and create the admin account. Then go to **Admin → Survivors & l
 | `DATA_DIR`      | `./data` | Where the SQLite database and uploaded images are stored        |
 | `COOKIE_SECURE` | `false`  | Set `true` when serving over HTTPS so login cookies are Secure  |
 
-### Docker
+### Docker Compose
 
 ```bash
-docker build -t wheres-jug .
-docker run -p 3000:3000 -v wheres-jug-data:/app/data wheres-jug
+docker compose up -d --build   # http://localhost:3000
 ```
+
+`docker-compose.yml` bind-mounts `./data` (inside the app directory) into the container. The database and every uploaded
+image live there, next to the code, so they survive rebuilds and are easy to back up. Change the left side of
+`"3000:3000"` to use a different port.
 
 ### Backups
 
-All data lives in `DATA_DIR`: `wheres-jug.db` plus the `uploads/` folder. To back up, copy that folder while the server
+All data lives in `DATA_DIR` (`./data` by default, with or without Docker): `wheres-jug.db` plus the `uploads/` folder. To back up, copy that folder while the server
 is stopped. **Admin → Settings & backup** also offers a JSON export.
 
 ## Development

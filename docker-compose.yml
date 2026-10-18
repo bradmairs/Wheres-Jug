@@ -1,0 +1,18 @@
+name: wheres-jug
+
+services:
+  wheres-jug:
+    build: .
+    image: wheres-jug
+    container_name: wheres-jug
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      PORT: 3000
+      DATA_DIR: /app/data
+      # Set to "true" if you put the app behind HTTPS (e.g. a reverse proxy).
+      COOKIE_SECURE: "false"
+    volumes:
+      # Bind mount: the database and uploaded images live in ./data next to this file.
+      - ./data:/app/data
