@@ -12,7 +12,10 @@ import {
 import { GAMES, MAPS, MAP_BY_ID, PLATFORMS, PERKS, PERK_IDS } from './maps.js';
 import { computeAchievements, ACHIEVEMENTS } from './achievements.js';
 
-const PUBLIC_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'public');
+const ROOT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
+const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
+// The one app version (see docs/releases.md); bumped by scripts/bump-version.sh.
+export const VERSION = fs.readFileSync(path.join(ROOT_DIR, 'VERSION'), 'utf8').trim();
 const IMAGE_TYPES = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp', 'image/gif': '.gif' };
 const DEFAULT_SETTINGS = {
   siteName: "Where's Jug?",
@@ -364,6 +367,7 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
 
   api.get('/config', (req, res) => {
     res.json({
+      version: VERSION,
       siteName: getSetting('siteName'),
       motd: getSetting('motd'),
       publicView: getSetting('publicView') === 'true',

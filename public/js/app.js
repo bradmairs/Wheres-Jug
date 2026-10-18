@@ -82,6 +82,7 @@ function renderNav(section) {
 export function applyConfig() {
   const { siteName, motd } = state.config;
   $('#brand-name').textContent = siteName;
+  $('#app-version').textContent = `v${state.config.version}`;
   document.title = `${siteName} — Black Ops Zombies Leaderboard`;
   const banner = $('#motd');
   banner.hidden = !motd;

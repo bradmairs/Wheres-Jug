@@ -48,7 +48,9 @@ let aliceId;
 let bobId;
 
 test('first run requires setup and creates the admin', async () => {
-  assert.equal((await anon('GET', '/api/config')).body.needsSetup, true);
+  const config = (await anon('GET', '/api/config')).body;
+  assert.equal(config.needsSetup, true);
+  assert.equal(config.version, fs.readFileSync(new URL('../VERSION', import.meta.url), 'utf8').trim());
   const res = await admin('POST', '/api/setup', { username: 'boss', password: 'element115', displayName: 'Richtofen' });
   assert.equal(res.status, 201);
   assert.equal(res.body.user.role, 'admin');

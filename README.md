@@ -55,6 +55,12 @@ image live there, next to the code, so they survive rebuilds and are easy to bac
 All data lives in `DATA_DIR` (`./data` by default, with or without Docker): `wheres-jug.db` plus the `uploads/` folder. To back up, copy that folder while the server
 is stopped. **Admin → Settings & backup** also offers a JSON export.
 
+## Versions
+
+The version lives in `VERSION` (currently shown in the site footer). Every pull request bumps it with
+`scripts/bump-version.sh patch` (+0.01, fixes) or `scripts/bump-version.sh minor` (+0.1, features), and merging to `main`
+tags and publishes the GitHub release. See [docs/releases.md](docs/releases.md).
+
 ## Development
 
 ```bash
