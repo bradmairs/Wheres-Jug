@@ -1,0 +1,66 @@
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+
+export function openDatabase(dataDir) {
+  fs.mkdirSync(dataDir, { recursive: true });
+  const db = new DatabaseSync(path.join(dataDir, 'wheres-jug.db'));
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA foreign_keys = ON;
+
+    CREATE TABLE IF NOT EXISTS users (
+      id            INTEGER PRIMARY KEY,
+      username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      display_name  TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      role          TEXT NOT NULL DEFAULT 'player' CHECK (role IN ('admin', 'player')),
+      perk          TEXT NOT NULL DEFAULT 'juggernog',
+      disabled      INTEGER NOT NULL DEFAULT 0,
+      created_at    TEXT NOT NULL DEFAULT (datetime('now')),
+      last_login    TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS scores (
+      id           INTEGER PRIMARY KEY,
+      map_id       TEXT NOT NULL,
+      user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      submitted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      player_count INTEGER NOT NULL CHECK (player_count BETWEEN 1 AND 4),
+      round        INTEGER,
+      points       INTEGER,
+      kills        INTEGER,
+      downs        INTEGER,
+      time_seconds INTEGER,
+      platform     TEXT,
+      teammates    TEXT NOT NULL DEFAULT '[]',
+      easter_egg   INTEGER NOT NULL DEFAULT 0,
+      proof_url    TEXT,
+      proof_image  TEXT,
+      notes        TEXT,
+      achieved_on  TEXT,
+      verified     INTEGER NOT NULL DEFAULT 0,
+      created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS scores_map ON scores(map_id);
+    CREATE INDEX IF NOT EXISTS scores_user ON scores(user_id);
+
+    CREATE TABLE IF NOT EXISTS map_images (
+      map_id TEXT PRIMARY KEY,
+      image  TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+  `);
+  return db;
+}
