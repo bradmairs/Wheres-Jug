@@ -1,0 +1,21 @@
+# Working on Where's Jug?
+
+Read [README.md](README.md) first. Where's Jug? follows the same versioning as the other apps (SirisOS, SirisLearn).
+
+## Versions and shipping
+
+- **Bump the version in every pull request**: `scripts/bump-version.sh patch` (+0.01) for fixes and small changes, `scripts/bump-version.sh minor` (+0.1) for a new feature or page. Fill in the `docs/releases/<version>.md` it starts. See [docs/releases.md](docs/releases.md).
+- **Merge to main automatically** (Brad's standing instruction): open the pull request, wait for CI to go green, then mark it ready and merge it (squash) without asking. Fix red CI first; never merge red.
+- Merging a `VERSION` change tags `v<version>` and publishes the GitHub release.
+
+## Checks before pushing
+
+- `npm test` (API tests, node:test)
+- After changing `scripts/generate-map-art.mjs`, rerun it and commit the regenerated `public/img/maps/*.svg`.
+
+## Things to keep true
+
+- All page output goes through the escaping `html` template in `public/js/ui.js`; only use `raw()` for markup built in code.
+- Uploads are PNG/JPEG/WebP/GIF only (never SVG) and are served from `DATA_DIR/uploads`.
+- Keep at least one active admin; the API refuses to demote, disable or delete the last one.
+- All data lives in `DATA_DIR` (`./data`, bind-mounted by `docker-compose.yml`).
