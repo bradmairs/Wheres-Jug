@@ -62,5 +62,8 @@ export function openDatabase(dataDir) {
       value TEXT NOT NULL
     );
   `);
+  // v1.1: per-member kills/points/downs for the run owner (teammates keep theirs in scores.teammates).
+  const columns = db.prepare('PRAGMA table_info(scores)').all().map((c) => c.name);
+  if (!columns.includes('owner_stats')) db.exec("ALTER TABLE scores ADD COLUMN owner_stats TEXT NOT NULL DEFAULT '{}'");
   return db;
 }

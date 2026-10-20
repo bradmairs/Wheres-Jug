@@ -111,6 +111,42 @@ test('logs solo and co-op runs and ranks them', async () => {
   assert.ok(bob.achievements.find((a) => a.id === 'ee-hunter').unlocked);
 });
 
+test('co-op runs keep optional kills/points/downs for each squad member', async () => {
+  const res = await alice('POST', '/api/scores', {
+    mapId: 'origins', playerCount: 3, round: 30,
+    playerStats: { kills: 900, points: 250000, downs: 1 },
+    teammates: [{ userId: bobId, kills: 700, downs: 2 }, { name: 'Takeo', points: 180000 }],
+  });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  const s = res.body.score;
+  assert.deepEqual([s.player.kills, s.player.points, s.player.downs], [900, 250000, 1]);
+  assert.deepEqual(s.teammates.map((t) => [t.name, t.kills, t.points, t.downs]),
+    [['Nikolai', 700, null, 2], ['Takeo', null, 180000, null]]);
+  // Blank team totals are filled from the squad.
+  assert.deepEqual([s.kills, s.points, s.downs], [1600, 430000, 3]);
+
+  // Explicit totals win, and members can be left blank entirely.
+  const explicit = await alice('POST', '/api/scores', {
+    mapId: 'origins', playerCount: 2, round: 12, kills: 5000, teammates: [{ name: 'Takeo', kills: 10 }],
+  });
+  assert.equal(explicit.body.score.kills, 5000);
+  assert.equal(explicit.body.score.player.kills, null);
+
+  // Profiles count each member's own kills when they were entered.
+  const bob = (await anon('GET', `/api/players/${bobId}`)).body;
+  const originsRun = bob.runs.find((r) => r.id === s.id);
+  assert.equal(originsRun.teammates.find((t) => t.userId === bobId).kills, 700);
+  assert.equal(bob.player.totalKills, 700 + (bob.runs.filter((r) => r.id !== s.id).reduce((a, r) => a + (r.kills ?? 0), 0)));
+
+  assert.equal((await alice('POST', '/api/scores', {
+    mapId: 'origins', playerCount: 2, round: 5, teammates: [{ name: 'X', kills: -4 }],
+  })).status, 400);
+
+  // Clean up so later ranking tests are unaffected.
+  await alice('DELETE', `/api/scores/${s.id}`);
+  await alice('DELETE', `/api/scores/${explicit.body.score.id}`);
+});
+
 test('rejects invalid runs', async () => {
   const bad = [
     { mapId: 'nope', playerCount: 1, round: 5 },
@@ -191,7 +227,8 @@ test('disabling a login ends its sessions; last admin is protected', async () =>
 test('deleting a user keeps co-op runs readable for teammates', async () => {
   assert.equal((await admin('DELETE', `/api/admin/users/${bobId}`)).status, 200);
   const { coop } = (await anon('GET', '/api/maps/moon')).body;
-  assert.deepEqual(coop[0].teammates, [{ userId: null, name: 'Nikolai' }, { userId: null, name: 'Takeo' }]);
+  assert.deepEqual(coop[0].teammates.map(({ userId, name }) => ({ userId, name })),
+    [{ userId: null, name: 'Nikolai' }, { userId: null, name: 'Takeo' }]);
 });
 
 test('private mode hides leaderboards from guests', async () => {

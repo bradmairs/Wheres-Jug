@@ -87,12 +87,17 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
   function serializeScore(row, users) {
     const player = users.get(row.user_id);
     const submitter = users.get(row.submitted_by);
+    const stats = (o) => ({ kills: o.kills ?? null, points: o.points ?? null, downs: o.downs ?? null });
     const teammates = JSON.parse(row.teammates || '[]').map((t) => {
       const u = t.userId ? users.get(t.userId) : null;
       return u
-        ? { userId: u.id, name: u.display_name, perk: u.perk }
-        : { userId: null, name: t.name };
+        ? { userId: u.id, name: u.display_name, perk: u.perk, ...stats(t) }
+        : { userId: null, name: t.name, ...stats(t) };
     });
+    // A solo run's own numbers are the player's numbers.
+    const playerStats = row.player_count === 1
+      ? stats(row)
+      : stats(JSON.parse(row.owner_stats || '{}'));
     return {
       id: row.id,
       mapId: row.map_id,
@@ -112,7 +117,7 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
       verified: !!row.verified,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
-      player: player ? { id: player.id, name: player.display_name, perk: player.perk } : null,
+      player: player ? { id: player.id, name: player.display_name, perk: player.perk, ...playerStats } : null,
       submittedBy: submitter ? { id: submitter.id, name: submitter.display_name } : null,
     };
   }
@@ -142,6 +147,11 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     ...s.teammates.map((t) => (t.userId ? `u${t.userId}` : `n${t.name.toLowerCase()}`)),
   ];
   const involvesUser = (s, userId) => s.player?.id === userId || s.teammates.some((t) => t.userId === userId);
+  // A player's own kills in a run; falls back to the run total when per-member stats weren't entered.
+  const personalKills = (s, userId) => {
+    const member = s.player?.id === userId ? s.player : s.teammates.find((t) => t.userId === userId);
+    return member?.kills ?? s.kills ?? 0;
+  };
 
   function rankList(scores, map, { best }) {
     const sorted = [...scores].sort(compareScores(map));
@@ -236,7 +246,27 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
 
     const playerCount = int(body.playerCount, 'Players', { min: 1, max: 4, required: true });
     const round = int(body.round, 'Round', { min: 1, max: 1000, required: map.rankBy === 'round' });
-    const points = int(body.points, 'Points', { max: 2_000_000_000, required: map.rankBy === 'points' });
+
+    const memberStats = (o, who) => {
+      const out = {};
+      const kills = int(o?.kills, `${who} kills`);
+      const points = int(o?.points, `${who} points`, { max: 2_000_000_000 });
+      const downs = int(o?.downs, `${who} downs`, { max: 100000 });
+      if (kills != null) out.kills = kills;
+      if (points != null) out.points = points;
+      if (downs != null) out.downs = downs;
+      return out;
+    };
+    let ownerStats = {};
+    if (playerCount > 1 && body.playerStats) {
+      let raw;
+      try {
+        raw = typeof body.playerStats === 'string' ? JSON.parse(body.playerStats) : body.playerStats;
+      } catch {
+        fail(400, 'Player stats were not sent correctly.');
+      }
+      ownerStats = memberStats(raw, 'Your');
+    }
 
     let teammates = [];
     if (playerCount > 1 && body.teammates) {
@@ -253,14 +283,26 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
           if (id === userId) fail(400, 'You cannot be your own teammate.');
           if (!db.prepare('SELECT 1 FROM users WHERE id = ?').get(id)) fail(400, 'A teammate account no longer exists.');
           if (teammates.some((x) => x.userId === id)) fail(400, 'The same teammate was listed twice.');
-          teammates.push({ userId: id });
+          teammates.push({ userId: id, ...memberStats(t, 'Teammate') });
         } else {
           const name = str(t?.name, 32, 'Teammate name');
-          if (name) teammates.push({ name });
+          if (name) teammates.push({ name, ...memberStats(t, name) });
         }
       }
       if (teammates.length > playerCount - 1) fail(400, `A ${playerCount}-player game has ${playerCount - 1} teammate(s) at most.`);
     }
+
+    // Co-op totals left blank are filled in from whatever squad numbers were given.
+    const squad = [ownerStats, ...teammates];
+    const total = (key, given) => {
+      if (given != null || playerCount === 1) return given;
+      const values = squad.map((m) => m[key]).filter((v) => v != null);
+      return values.length ? values.reduce((a, b) => a + b, 0) : null;
+    };
+    const points = total('points', int(body.points, 'Points', { max: 2_000_000_000 }));
+    if (points == null && map.rankBy === 'points') fail(400, 'Points is required.');
+    const kills = total('kills', int(body.kills, 'Kills'));
+    const downs = total('downs', int(body.downs, 'Downs', { max: 100000 }));
 
     const platform = str(body.platform, 40, 'Platform');
     if (platform && !PLATFORMS.includes(platform)) fail(400, 'Unknown platform.');
@@ -279,8 +321,9 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
       player_count: playerCount,
       round,
       points,
-      kills: int(body.kills, 'Kills'),
-      downs: int(body.downs, 'Downs', { max: 100000 }),
+      kills,
+      downs,
+      owner_stats: JSON.stringify(ownerStats),
       time_seconds: parseDuration(body.time),
       platform,
       teammates: JSON.stringify(teammates),
@@ -458,6 +501,12 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     });
   });
 
+  const squadStatsText = (s) => [s.player, ...s.teammates]
+    .filter((m) => m && (m.kills ?? m.points ?? m.downs) != null)
+    .map((m) => `${m.name}: ${[['kills', m.kills], ['points', m.points], ['downs', m.downs]]
+      .filter(([, v]) => v != null).map(([k, v]) => `${v} ${k}`).join(', ')}`)
+    .join('; ');
+
   api.get('/maps/:id/scores.csv', (req, res) => {
     const map = MAP_BY_ID.get(req.params.id) ?? fail(404, 'No such map.');
     const scores = rankList(allScores().filter((s) => s.mapId === map.id), map, { best: false });
@@ -467,10 +516,10 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const header = ['Rank', 'Player', 'Players', 'Teammates', 'Round', 'Points', 'Kills', 'Downs', 'Game time (s)',
-      'Easter egg', 'Platform', 'Date', 'Verified', 'Proof'];
+      'Easter egg', 'Platform', 'Date', 'Verified', 'Proof', 'Squad stats'];
     const rows = scores.map((s) => [s.rank, s.player?.name, s.playerCount, s.teammates.map((t) => t.name).join('; '),
       s.round, s.points, s.kills, s.downs, s.timeSeconds, s.easterEgg ? 'yes' : '', s.platform, s.achievedOn,
-      s.verified ? 'yes' : '', s.proofUrl]);
+      s.verified ? 'yes' : '', s.proofUrl, s.playerCount > 1 ? squadStatsText(s) : '']);
     res.type('text/csv').attachment(`${map.id}-leaderboard.csv`)
       .send([header, ...rows].map((r) => r.map(cell).join(',')).join('\n'));
   });
@@ -555,12 +604,12 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     res.json({
       player: {
         ...playerSummary(user, scores, records),
-        totalKills: mine.reduce((a, s) => a + (s.kills ?? 0), 0),
+        totalKills: mine.reduce((a, s) => a + personalKills(s, user.id), 0),
         easterEggs: mine.filter((s) => s.easterEgg).length,
         lastLogin: req.user?.role === 'admin' ? user.last_login : undefined,
       },
       bests,
-      achievements: computeAchievements(mine, bests),
+      achievements: computeAchievements(mine, bests, (s) => personalKills(s, user.id)),
       runs: [...mine].sort((a, b) => b.id - a.id),
     });
   });
@@ -588,10 +637,10 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     const v = validateScore(req.body, { me: req.user });
     const info = db.prepare(`
       INSERT INTO scores (map_id, user_id, submitted_by, player_count, round, points, kills, downs, time_seconds,
-        platform, teammates, easter_egg, proof_url, proof_image, notes, achieved_on)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        platform, teammates, owner_stats, easter_egg, proof_url, proof_image, notes, achieved_on)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(v.map_id, v.user_id, req.user.id, v.player_count, v.round, v.points, v.kills, v.downs, v.time_seconds,
-      v.platform, v.teammates, v.easter_egg, v.proof_url, req.file ? `/uploads/${req.file.filename}` : null,
+      v.platform, v.teammates, v.owner_stats, v.easter_egg, v.proof_url, req.file ? `/uploads/${req.file.filename}` : null,
       v.notes, v.achieved_on);
     const row = db.prepare('SELECT * FROM scores WHERE id = ?').get(info.lastInsertRowid);
     res.status(201).json({ score: serializeScore(row, usersById()) });
@@ -608,11 +657,11 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     const verified = req.user.role === 'admin' ? existing.verified : 0;
     db.prepare(`
       UPDATE scores SET user_id = ?, player_count = ?, round = ?, points = ?, kills = ?, downs = ?, time_seconds = ?,
-        platform = ?, teammates = ?, easter_egg = ?, proof_url = ?, proof_image = ?, notes = ?, achieved_on = ?,
+        platform = ?, teammates = ?, owner_stats = ?, easter_egg = ?, proof_url = ?, proof_image = ?, notes = ?, achieved_on = ?,
         verified = ?, updated_at = datetime('now')
       WHERE id = ?
     `).run(v.user_id, v.player_count, v.round, v.points, v.kills, v.downs, v.time_seconds, v.platform, v.teammates,
-      v.easter_egg, v.proof_url, proofImage, v.notes, v.achieved_on, verified, existing.id);
+      v.owner_stats, v.easter_egg, v.proof_url, proofImage, v.notes, v.achieved_on, verified, existing.id);
     if (proofImage !== existing.proof_image) removeUpload(existing.proof_image);
     const row = db.prepare('SELECT * FROM scores WHERE id = ?').get(existing.id);
     res.json({ score: serializeScore(row, usersById()) });
@@ -691,7 +740,9 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     const affected = db.prepare(`SELECT id, teammates FROM scores
       WHERE EXISTS (SELECT 1 FROM json_each(scores.teammates) WHERE json_extract(value, '$.userId') = ?)`).all(user.id);
     for (const row of affected) {
-      const list = JSON.parse(row.teammates).map((t) => (t.userId === user.id ? { name: user.display_name } : t));
+      const list = JSON.parse(row.teammates).map(({ userId, ...rest }) => (userId === user.id
+        ? { ...rest, name: user.display_name }
+        : { userId, ...rest }));
       db.prepare('UPDATE scores SET teammates = ? WHERE id = ?').run(JSON.stringify(list), row.id);
     }
     db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
