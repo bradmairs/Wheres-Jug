@@ -328,6 +328,21 @@ table.board { width: 100%; border-collapse: collapse; min-width: 720px; }
 }
 .empty .big { font-size: 2.6rem; display: block; margin-bottom: 8px; }
 
+/* --------------------------------------------------- run form squad grid */
+.squad-grid { display: grid; gap: 8px; }
+.squad-head, .squad-row { display: grid; grid-template-columns: minmax(130px, 1.6fr) repeat(3, minmax(64px, 1fr)); gap: 8px; align-items: center; }
+.squad-head span { font-size: .72rem; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); }
+.squad-who { padding: 0 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 560px) {
+  .squad-head { display: none; }
+  .squad-row { grid-template-columns: repeat(3, 1fr); padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+  .squad-row > :first-child { grid-column: 1 / -1; }
+}
+.squad-stats { width: 100%; border-collapse: collapse; margin: 4px 0 16px; }
+.squad-stats th { text-align: left; font-weight: 500; font-size: .72rem; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); padding: 6px 8px; border-bottom: 1px solid var(--line-2); }
+.squad-stats td { padding: 8px; border-bottom: 1px solid var(--line); }
+.squad-stats tr:last-child td { border-bottom: 0; }
+
 /* ------------------------------------------------------------ feed */
 .feed { display: grid; gap: 8px; }
 .feed-item {

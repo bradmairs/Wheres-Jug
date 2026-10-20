@@ -16,8 +16,16 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
   if (!state.me) return navigate('/login');
   const [maps, players] = await Promise.all([state.loadMaps(), loadPlayers()]);
   const editing = !!score;
-  const v = score ?? { mapId: mapId ?? '', playerCount, teammates: [], player: { id: state.me.id } };
+  let v = score ?? { mapId: mapId ?? '', playerCount, teammates: [], player: { id: state.me.id } };
   const today = new Date().toISOString().slice(0, 10);
+  // A co-op total that was added up from the squad is shown blank, so editing a member re-adds it.
+  if (editing && v.playerCount > 1) {
+    v = { ...v };
+    for (const k of ['kills', 'points', 'downs']) {
+      const parts = [v.player?.[k], ...v.teammates.map((t) => t[k])].filter((x) => x != null);
+      if (parts.length && parts.reduce((a, b) => a + b, 0) === v[k]) v[k] = null;
+    }
+  }
 
   const m = openModal({
     title: editing ? 'Edit run' : 'Log a run',
@@ -40,14 +48,14 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
         <div class="field"><span>Players</span>
           <div class="seg" id="pc-seg">${[1, 2, 3, 4].map((n) => html`<button type="button" data-n="${n}">${n === 1 ? 'Solo' : `${n} players`}</button>`)}</div>
         </div>
-        <div id="mates" class="form-grid"></div>
+        <div id="mates"></div>
         <datalist id="player-names">${players.map((p) => html`<option value="${p.displayName}">`)}</datalist>
 
         <div class="form-grid">
           <label class="field"><span id="round-label">Round</span><input type="number" name="round" min="1" max="1000" inputmode="numeric" value="${v.round ?? ''}"></label>
-          <label class="field"><span id="points-label">Points</span><input type="text" name="points" inputmode="numeric" placeholder="e.g. 1,250,000" value="${v.points ?? ''}"></label>
-          <label class="field"><span>Kills</span><input type="text" name="kills" inputmode="numeric" value="${v.kills ?? ''}"></label>
-          <label class="field"><span>Downs</span><input type="number" name="downs" min="0" value="${v.downs ?? ''}"></label>
+          <label class="field"><span id="points-label">Points</span><input type="text" name="points" inputmode="numeric" data-total="e.g. 1,250,000" placeholder="e.g. 1,250,000" value="${v.points ?? ''}"></label>
+          <label class="field"><span id="kills-label">Kills</span><input type="text" name="kills" inputmode="numeric" data-total="" value="${v.kills ?? ''}"></label>
+          <label class="field"><span id="downs-label">Downs</span><input type="number" name="downs" min="0" data-total="" value="${v.downs ?? ''}"></label>
           <label class="field"><span>Game time</span><input type="text" name="time" placeholder="h:mm:ss" value="${v.timeSeconds != null ? fmtTime(v.timeSeconds) : ''}"></label>
           <label class="field"><span>Platform</span>
             <select name="platform"><option value="">—</option>${state.config.platforms.map((p) => html`<option ${p === v.platform ? 'selected' : ''}>${p}</option>`)}</select>
@@ -75,26 +83,60 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
 
   const form = $('#run-form', m.el);
   let count = v.playerCount;
-  const mateValues = v.teammates.map((t) => t.name);
+  // Squad rows keep what was typed while the player count changes. Row 0 is the run owner.
+  const statOf = (o) => ({ kills: o?.kills ?? '', points: o?.points ?? '', downs: o?.downs ?? '' });
+  const squad = [
+    { ...(v.playerCount > 1 ? statOf(v.player) : statOf(null)) },
+    ...v.teammates.map((t) => ({ name: t.name, ...statOf(t) })),
+  ];
+  const ownerName = () => (form.userId
+    ? players.find((p) => p.id === Number(form.userId.value))?.displayName
+    : v.player?.name ?? state.me.displayName) ?? 'You';
 
+  const pointsWord = () => (state.mapById(form.mapId.value)?.rankBy === 'points' ? 'Score' : 'Points');
   const syncMap = () => {
     const map = state.mapById(form.mapId.value);
     const pts = map?.rankBy === 'points';
     $('#round-label', form).textContent = pts ? 'Round (optional)' : 'Round';
-    $('#points-label', form).textContent = pts ? 'Score' : 'Points';
+    $('#points-label', form).textContent = count > 1 ? `Team ${pointsWord().toLowerCase()}` : pointsWord();
     $('#ee-row', form).hidden = !map?.easterEgg;
     $('#ee-name', form).textContent = map?.easterEgg ?? '';
   };
+  const readSquad = () => {
+    $$('[data-row]', form).forEach((row) => {
+      const entry = (squad[Number(row.dataset.row)] ??= {});
+      $$('input', row).forEach((inp) => { entry[inp.dataset.stat ?? 'name'] = inp.value; });
+    });
+  };
+  const statInputs = (entry, who) => html`${['kills', 'points', 'downs'].map((k) => html`
+    <input type="text" inputmode="numeric" data-stat="${k}" value="${entry?.[k] ?? ''}"
+      placeholder="${k[0].toUpperCase() + k.slice(1)}" aria-label="${who} ${k}">`)}`;
   const syncCount = () => {
     $$('#pc-seg button', form).forEach((b) => b.classList.toggle('on', Number(b.dataset.n) === count));
-    $$('#mates input', form).forEach((inp, i) => { mateValues[i] = inp.value; });
-    $('#mates', form).innerHTML = String(html`${Array.from({ length: count - 1 }, (_, i) => html`
-      <label class="field"><span>Teammate ${i + 1}</span>
-        <input type="text" list="player-names" data-mate placeholder="Survivor name" value="${mateValues[i] ?? ''}" maxlength="32">
-      </label>`)}
-      ${count > 1 ? html`<small class="dim" style="grid-column:1/-1">Names that match a registered survivor link the run to their profile too.</small>` : ''}`);
+    readSquad();
+    const coop = count > 1;
+    $('#kills-label', form).textContent = coop ? 'Team kills' : 'Kills';
+    $('#downs-label', form).textContent = coop ? 'Team downs' : 'Downs';
+    $('#points-label', form).textContent = coop ? `Team ${pointsWord().toLowerCase()}` : pointsWord();
+    $$('[data-total]', form).forEach((inp) => { inp.placeholder = coop ? 'Blank = add up squad' : inp.dataset.total; });
+    $('#mates', form).innerHTML = coop ? String(html`
+      <div class="squad-grid">
+        <div class="squad-head"><span>Squad</span><span>Kills</span><span>Points</span><span>Downs</span></div>
+        <div class="squad-row" data-row="0">
+          <div class="squad-who">${ownerName()} <span class="dim">(owner)</span></div>${statInputs(squad[0], ownerName())}
+        </div>
+        ${Array.from({ length: count - 1 }, (_, i) => html`<div class="squad-row" data-row="${i + 1}">
+          <input type="text" list="player-names" data-mate placeholder="Teammate ${i + 1}" value="${squad[i + 1]?.name ?? ''}" maxlength="32" aria-label="Teammate ${i + 1} name">
+          ${statInputs(squad[i + 1], `Teammate ${i + 1}`)}
+        </div>`)}
+        <small class="dim">Each member's kills, points and downs are optional. Names that match a registered survivor link the run to their profile too.</small>
+      </div>`) : '';
   };
   form.mapId.addEventListener('change', syncMap);
+  form.userId?.addEventListener('change', () => {
+    const who = $('[data-row="0"] .squad-who', form);
+    if (who) who.firstChild.textContent = `${ownerName()} `;
+  });
   $('#pc-seg', form).addEventListener('click', (e) => {
     if (!e.target.dataset.n) return;
     count = Number(e.target.dataset.n);
@@ -113,15 +155,20 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
       return;
     }
     const ownerId = form.userId ? Number(form.userId.value) : v.player?.id ?? state.me.id;
-    const teammates = $$('[data-mate]', form).map((inp) => inp.value.trim()).filter(Boolean).map((name) => {
+    readSquad();
+    const stats = (entry) => Object.fromEntries(['kills', 'points', 'downs']
+      .map((k) => [k, String(entry?.[k] ?? '').trim()]).filter(([, val]) => val !== ''));
+    const teammates = squad.slice(1, count).filter((t) => t?.name?.trim()).map((t) => {
+      const name = t.name.trim();
       const match = players.find((p) => p.displayName.toLowerCase() === name.toLowerCase() && p.id !== ownerId);
-      return match ? { userId: match.id } : { name };
+      return { ...(match ? { userId: match.id } : { name }), ...stats(t) };
     });
 
     const fd = new FormData();
     fd.set('mapId', mapIdValue);
     fd.set('playerCount', String(count));
     fd.set('teammates', JSON.stringify(teammates));
+    if (count > 1) fd.set('playerStats', JSON.stringify(stats(squad[0])));
     for (const k of ['round', 'points', 'kills', 'downs', 'time', 'platform', 'achievedOn', 'proofUrl', 'notes']) {
       fd.set(k, form[k].value);
     }

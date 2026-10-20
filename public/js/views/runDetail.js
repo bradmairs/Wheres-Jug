@@ -22,10 +22,25 @@ function embedFor(url) {
   return null;
 }
 
+// Per-member numbers for a co-op run; hidden when nobody entered any.
+function squadTable(s) {
+  if (s.playerCount === 1) return '';
+  const members = [s.player, ...s.teammates].filter(Boolean);
+  if (!members.some((m) => (m.kills ?? m.points ?? m.downs) != null)) return '';
+  return html`<table class="squad-stats">
+    <thead><tr><th>Squad</th><th>Kills</th><th>Points</th><th>Downs</th></tr></thead>
+    <tbody>${members.map((m) => html`<tr>
+      <td>${m.userId || m === s.player ? html`<a href="#/players/${m.id ?? m.userId}">${m.name}</a>` : m.name}</td>
+      <td class="num">${fmtNum(m.kills)}</td><td class="num">${fmtNum(m.points)}</td><td class="num">${m.downs ?? '—'}</td>
+    </tr>`)}</tbody>
+  </table>`;
+}
+
 export function openRunDetail(s) {
   if (!s) return;
   const map = state.mapById(s.mapId);
   const embed = s.proofUrl ? embedFor(s.proofUrl) : null;
+  const team = s.playerCount > 1 ? 'Team ' : '';
   const m = openModal({
     title: `${map.name} — ${s.playerCount === 1 ? 'Solo' : `${s.playerCount}-player`}`,
     body: html`
@@ -44,13 +59,14 @@ export function openRunDetail(s) {
         </div>
       </div>
       <div class="detail-grid">
-        <div><span>Points</span>${fmtNum(s.points)}</div>
-        <div><span>Kills</span>${fmtNum(s.kills)}</div>
-        <div><span>Downs</span>${s.downs ?? '—'}</div>
+        <div><span>${team}Points</span>${fmtNum(s.points)}</div>
+        <div><span>${team}Kills</span>${fmtNum(s.kills)}</div>
+        <div><span>${team}Downs</span>${s.downs ?? '—'}</div>
         <div><span>Game time</span>${fmtTime(s.timeSeconds)}</div>
         <div><span>Platform</span>${s.platform ?? '—'}</div>
         <div><span>Played</span>${fmtDate(s.achievedOn)}</div>
       </div>
+      ${squadTable(s)}
       ${s.notes ? html`<p class="type" style="white-space:pre-wrap">“${s.notes}”</p>` : ''}
       ${embed ?? ''}
       ${s.proofUrl && !embed ? html`<p><a href="${s.proofUrl}" target="_blank" rel="noopener noreferrer nofollow">📹 Watch proof ↗</a></p>` : ''}

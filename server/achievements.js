@@ -25,11 +25,11 @@ export const ACHIEVEMENTS = [
   { id: 'record-hoarder', name: 'Pack-a-Punched', icon: '⚡', description: 'Hold 5 map records at once.' },
 ];
 
-export function computeAchievements(runs, bests) {
+export function computeAchievements(runs, bests, killsIn = (s) => s.kills ?? 0) {
   const best = maxRound(runs);
   const records = bests.reduce((n, b) => n + (b.soloRecord ? 1 : 0) + (b.coopRecord ? 1 : 0), 0);
   const eeDone = new Set(runs.filter((s) => s.easterEgg).map((s) => s.mapId));
-  const kills = runs.reduce((a, s) => a + (s.kills ?? 0), 0);
+  const kills = runs.reduce((a, s) => a + killsIn(s), 0);
   const checks = {
     'first-blood': [runs.length, 1],
     'round-15': [best, 15],
