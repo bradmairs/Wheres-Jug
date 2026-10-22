@@ -1,6 +1,8 @@
 import { api } from '../api.js';
-import { state, applyConfig, render } from '../app.js';
-import { html, $, $$, fmtNum, timeAgo, perkBadge, roundMark, mapImg, openModal, confirmDialog, toast, empty } from '../ui.js';
+import { state, applyConfig, render, refreshMe, navigate } from '../app.js';
+import {
+  html, $, $$, fmtNum, fmtDate, timeAgo, perkBadge, roundMark, mapImg, openModal, confirmDialog, toast, empty, prepareImage,
+} from '../ui.js';
 import { perkPicker, bindPerkPicker } from './account.js';
 import { forgetPlayers } from './runForm.js';
 import { openRunDetail } from './runDetail.js';
@@ -14,8 +16,9 @@ export async function adminView(root, _params, query) {
     <h1>Admin</h1>
     <div class="tabs" id="admin-tabs">
       <button data-tab="users">Survivors &amp; logins</button>
-      <button data-tab="runs">Verify runs</button>
+      <button data-tab="runs">Verify runs${state.pendingVerifications ? html`<span class="nav-badge">${state.pendingVerifications}</span>` : ''}</button>
       <button data-tab="maps">Map images</button>
+      <button data-tab="activity">Activity</button>
       <button data-tab="settings">Settings &amp; backup</button>
     </div>
     <div id="admin-body"></div>
@@ -24,12 +27,15 @@ export async function adminView(root, _params, query) {
   const show = async () => {
     $$('#admin-tabs button', root).forEach((b) => b.classList.toggle('on', b.dataset.tab === tab));
     history.replaceState(null, '', `#/admin?tab=${tab}`);
-    body.innerHTML = '';
-    await { users: usersTab, runs: runsTab, maps: mapsTab, settings: settingsTab }[tab](body);
+    // Each tab gets a fresh container, so listeners from the previous tab don't linger.
+    const pane = document.createElement('div');
+    body.replaceChildren(pane);
+    await ({ users: usersTab, runs: runsTab, maps: mapsTab, activity: activityTab, settings: settingsTab }[tab] ?? usersTab)(pane);
   };
   $('#admin-tabs', root).addEventListener('click', (e) => {
-    if (!e.target.dataset.tab) return;
-    tab = e.target.dataset.tab;
+    const btn = e.target.closest('[data-tab]');
+    if (!btn) return;
+    tab = btn.dataset.tab;
     show();
   });
   await show();
@@ -41,7 +47,7 @@ async function usersTab(body) {
   body.innerHTML = String(html`
     <div class="section-head">
       <p class="muted" style="margin:0">${users.length} account${users.length === 1 ? '' : 's'}. Players can log runs and edit their own; admins can manage everything.</p>
-      <button class="btn btn-red" id="new-user">＋ New login</button>
+      <div class="row"><button class="btn" id="new-invite">🎟️ Invite link</button><button class="btn btn-red" id="new-user">＋ New login</button></div>
     </div>
     <div class="table-wrap"><table class="board">
       <thead><tr><th>Survivor</th><th>Username</th><th>Role</th><th>Status</th><th>Runs</th><th>Last login</th><th></th></tr></thead>
@@ -58,6 +64,11 @@ async function usersTab(body) {
     </table></div>`);
 
   $('#new-user', body).addEventListener('click', () => userForm(null, () => usersTab(body)));
+  $('#new-invite', body).addEventListener('click', () => inviteForm(() => usersTab(body)));
+  const invites = document.createElement('section');
+  invites.className = 'section';
+  body.append(invites);
+  await invitesPanel(invites, () => usersTab(body));
   $$('[data-edit]', body).forEach((btn) => btn.addEventListener('click', (e) => {
     const id = Number(e.target.closest('tr').dataset.id);
     userForm(users.find((u) => u.id === id), () => usersTab(body));
@@ -138,63 +149,166 @@ function userForm(user, done) {
   });
 }
 
+// ---------------------------------------------------------------- invites
+const inviteUrl = (token) => `${location.origin}/#/invite/${token}`;
+
+async function invitesPanel(el, refresh) {
+  const { invites } = await api.get('/admin/invites');
+  const label = { active: html`<span class="badge badge-ok">Active</span>`, used: html`<span class="badge">Used</span>`, expired: html`<span class="badge badge-off">Expired</span>` };
+  el.innerHTML = String(html`
+    <div class="section-head"><h2>Invite links</h2>
+      <span class="muted">Send a link; they pick their own username and password. Each link works once.</span></div>
+    ${invites.length ? html`<div class="table-wrap"><table class="board" style="min-width:560px">
+      <thead><tr><th>Note</th><th>Role</th><th>Status</th><th>Created</th><th>Expires / used</th><th></th></tr></thead>
+      <tbody>${invites.map((i) => html`<tr style="cursor:default">
+        <td>${i.note ?? html`<span class="dim">—</span>`}</td>
+        <td>${i.role === 'admin' ? html`<span class="badge badge-admin">Admin</span>` : 'Player'}</td>
+        <td>${label[i.status]}</td>
+        <td class="muted">${timeAgo(i.createdAt)}${i.createdBy ? ` by ${i.createdBy}` : ''}</td>
+        <td class="muted">${i.usedBy ? html`by <a href="#/players/${i.usedBy.id}">${i.usedBy.name}</a>` : fmtDate(i.expiresAt.slice(0, 10))}</td>
+        <td>${i.status === 'used' ? '' : html`<button class="btn btn-sm btn-danger" data-revoke="${i.id}">${i.status === 'active' ? 'Revoke' : 'Remove'}</button>`}</td>
+      </tr>`)}</tbody></table></div>` : html`<p class="dim">No invite links yet.</p>`}`);
+  $$('[data-revoke]', el).forEach((b) => b.addEventListener('click', async () => {
+    try {
+      await api.del(`/admin/invites/${b.dataset.revoke}`);
+      toast('Invite link removed.');
+      refresh();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  }));
+}
+
+function inviteForm(done) {
+  const m = openModal({
+    title: 'New invite link',
+    body: html`<form class="form" id="invite-form">
+      <div class="form-grid">
+        <label class="field"><span>Note (who it's for)</span><input type="text" name="note" maxlength="60" placeholder="e.g. Takeo"></label>
+        <label class="field"><span>Role</span><select name="role"><option value="player">Player</option><option value="admin">Admin</option></select></label>
+        <label class="field"><span>Expires after</span><select name="days">
+          ${[1, 3, 7, 14, 30].map((d) => html`<option value="${d}" ${d === 7 ? 'selected' : ''}>${d} day${d === 1 ? '' : 's'}</option>`)}</select></label>
+      </div>
+      <div id="invite-result"></div>
+      <div class="error-text" id="invite-error"></div>
+      <div class="row" style="justify-content:flex-end"><button type="button" class="btn btn-ghost" data-close>Close</button>
+        <button class="btn btn-red" id="invite-create">Create link</button></div>
+    </form>`,
+  });
+  $('#invite-form', m.el).addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      const { token } = await api.post('/admin/invites', { note: f.note.value, role: f.role.value, days: Number(f.days.value) });
+      $('#invite-create', m.el).remove();
+      $('#invite-result', m.el).innerHTML = String(html`
+        <div class="field"><span>Send this link — it's only shown once</span>
+          <div class="invite-link"><input type="text" readonly value="${inviteUrl(token)}" id="invite-url"><button type="button" class="btn" id="copy-invite">Copy</button></div>
+        </div>`);
+      const input = $('#invite-url', m.el);
+      input.select();
+      $('#copy-invite', m.el).addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(input.value);
+          toast('Invite link copied.');
+        } catch {
+          input.select();
+          toast('Press Ctrl/Cmd+C to copy.');
+        }
+      });
+      done();
+    } catch (err) {
+      $('#invite-error', m.el).textContent = err.message;
+    }
+  });
+}
+
 // ------------------------------------------------------------------- runs
 async function runsTab(body) {
-  const [{ runs }] = await Promise.all([api.get('/admin/runs'), state.loadMaps()]);
-  let onlyPending = true;
+  await state.loadMaps();
+  let filter = state.pendingVerifications ? 'requested' : 'unverified';
+  let runs = [];
+  let total = 0;
+  let counts = { requested: 0, unverified: 0 };
+  const load = async (append = false) => {
+    const res = await api.get(`/admin/runs?filter=${filter}&offset=${append ? runs.length : 0}`);
+    runs = append ? [...runs, ...res.runs] : res.runs;
+    total = res.total;
+    counts = res.counts;
+    draw();
+  };
   const draw = () => {
-    const list = runs.filter((s) => !onlyPending || !s.verified);
     body.innerHTML = String(html`
       <div class="section-head">
-        <label class="check"><input type="checkbox" id="pending" ${onlyPending ? 'checked' : ''}> Only show unverified runs</label>
-        <span class="muted">${runs.filter((s) => !s.verified).length} waiting for verification</span>
+        <div class="seg" id="run-filter">
+          <button data-f="requested">Requested (${counts.requested})</button>
+          <button data-f="unverified">Unverified (${counts.unverified})</button>
+          <button data-f="all">All runs</button>
+        </div>
+        <span class="muted">Requested runs come first, oldest request at the top.</span>
       </div>
-      ${list.length ? html`<div class="table-wrap"><table class="board">
+      ${runs.length ? html`<div class="table-wrap"><table class="board">
         <thead><tr><th>Map</th><th>Result</th><th>Player</th><th>Proof</th><th>Logged</th><th></th></tr></thead>
-        <tbody>${list.map((s) => {
+        <tbody>${runs.map((s) => {
           const map = state.mapById(s.mapId);
-          return html`<tr data-id="${s.id}">
-            <td>${map.name} <span class="muted">${s.playerCount === 1 ? 'Solo' : `${s.playerCount}P`}</span></td>
+          return html`<tr data-id="${s.id}" data-activate tabindex="0" aria-label="${map.name} run by ${s.player?.name ?? 'deleted player'}: open details">
+            <td>${map.name} <span class="muted">${s.playerCount === 1 ? 'Solo' : `${s.playerCount}P`}</span>
+              ${s.verifyRequested ? html` <span class="badge badge-admin">⏳ Requested</span>` : ''}</td>
             <td>${map.rankBy === 'points' ? fmtNum(s.points) : roundMark(s.round)}</td>
             <td>${s.player?.name ?? '—'}${s.teammates.length ? html` <span class="muted">+${s.teammates.length}</span>` : ''}</td>
             <td>${s.proofUrl || s.proofImage ? '📹 Yes' : html`<span class="dim">None</span>`}</td>
             <td class="muted">${timeAgo(s.createdAt)}</td>
             <td style="white-space:nowrap">
               <button class="btn btn-sm" data-verify="${s.verified ? 0 : 1}">${s.verified ? 'Unverify' : '✓ Verify'}</button>
+              ${s.verifyRequested ? html`<button class="btn btn-sm btn-ghost" data-verify="0" title="Clear the request without verifying">Decline</button>` : ''}
             </td>
           </tr>`;
-        })}</tbody></table></div>` : empty('✅', 'Nothing waiting. Every run has been checked.')}`);
-    $('#pending', body).addEventListener('change', (e) => { onlyPending = e.target.checked; draw(); });
-    $$('tbody tr', body).forEach((tr) => tr.addEventListener('click', async (e) => {
-      const s = runs.find((r) => r.id === Number(tr.dataset.id));
-      const btn = e.target.closest('[data-verify]');
-      if (!btn) return openRunDetail(s);
-      try {
-        await api.post(`/scores/${s.id}/verify`, { verified: btn.dataset.verify === '1' });
-        s.verified = btn.dataset.verify === '1';
-        state.maps = null;
-        draw();
-      } catch (err) {
-        toast(err.message, 'err');
-      }
-    }));
+        })}</tbody></table></div>
+        ${runs.length < total ? html`<div class="load-more"><button class="btn" id="more">Show more (${runs.length} of ${total})</button></div>` : ''}`
+        : empty('✅', filter === 'requested' ? 'No verification requests waiting.' : 'Nothing here. Every run has been checked.')}`);
+    $$('#run-filter button', body).forEach((b) => b.classList.toggle('on', b.dataset.f === filter));
   };
-  draw();
+  body.addEventListener('click', async (e) => {
+    const f = e.target.closest('[data-f]');
+    if (f) {
+      filter = f.dataset.f;
+      return load();
+    }
+    if (e.target.id === 'more') {
+      e.target.disabled = true;
+      return load(true);
+    }
+    const tr = e.target.closest('tr[data-id]');
+    if (!tr) return;
+    const s = runs.find((r) => r.id === Number(tr.dataset.id));
+    const btn = e.target.closest('[data-verify]');
+    if (!btn) return openRunDetail(s);
+    try {
+      await api.post(`/scores/${s.id}/verify`, { verified: btn.dataset.verify === '1' });
+      state.maps = null;
+      await refreshMe();
+      toast(btn.dataset.verify === '1' ? 'Run verified ✓' : 'Done.');
+      await load();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
+  await load();
 }
 
 // ------------------------------------------------------------------- maps
 async function mapsTab(body) {
   const maps = await state.loadMaps(true);
   body.innerHTML = String(html`
-    <p class="muted">Every map ships with built-in artwork. Upload a screenshot or loading screen (PNG/JPEG/WebP/GIF, up to 8 MB)
-      or paste an https:// image link to use your own banner for that map's leaderboard.</p>
+    <p class="muted">Every map ships with built-in artwork. Upload a screenshot or loading screen (PNG/JPEG/WebP/GIF; big images are
+      shrunk before upload) or paste an https:// image link to use your own banner for that map's leaderboard.</p>
     <div class="grid grid-2">${maps.map((m) => html`
       <div class="panel admin-map" data-map="${m.id}">
         ${mapImg(m, m.name)}
         <div class="form" style="gap:8px">
           <strong>${m.name}</strong>
-          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-file>
-          <div class="row" style="flex-wrap:nowrap"><input type="url" placeholder="https://… image link" data-url><button class="btn btn-sm" data-save-url>Use</button></div>
+          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" data-file aria-label="Upload ${m.name} image">
+          <div class="row" style="flex-wrap:nowrap"><input type="url" placeholder="https://… image link" data-url aria-label="${m.name} image link"><button class="btn btn-sm" data-save-url>Use</button></div>
           ${m.image.startsWith('/img/maps/') ? html`<small class="dim">Using built-in artwork</small>` : html`<button class="btn btn-sm btn-ghost" data-reset>Reset to built-in art</button>`}
         </div>
       </div>`)}</div>`);
@@ -210,8 +324,8 @@ async function mapsTab(body) {
       const file = e.target.files[0];
       if (!file) return;
       const fd = new FormData();
-      fd.set('image', file);
       try {
+        fd.set('image', await prepareImage(file));
         await api.post(`/admin/maps/${id}/image`, fd);
         await done('Map image updated.');
       } catch (err) {
@@ -233,9 +347,47 @@ async function mapsTab(body) {
   });
 }
 
+// --------------------------------------------------------------- activity
+const ACTION_TEXT = {
+  'run.edit': 'edited', 'run.delete': 'deleted', 'run.verify': 'verified', 'run.unverify': 'unverified',
+  'run.verify-request': 'asked to verify', 'comment.delete': 'deleted a comment on',
+  'user.create': 'created login', 'user.update': 'changed', 'user.delete': 'deleted login',
+  'invite.create': 'created invite', 'invite.revoke': 'revoked invite', 'invite.accept': 'joined via invite as',
+  'map.image': 'changed the banner for', 'map.image-reset': 'reset the banner for',
+  'settings.update': 'updated settings', 'backup.create': 'made a backup', 'backup.restore': 'restored backup',
+};
+
+async function activityTab(body) {
+  let entries = [];
+  let total = 0;
+  const load = async () => {
+    const res = await api.get(`/admin/activity?offset=${entries.length}`);
+    entries = [...entries, ...res.entries];
+    total = res.total;
+    body.innerHTML = String(html`
+      <p class="muted">Who changed what: run edits, deletions and verifications, account changes, invites, settings and backups.</p>
+      ${entries.length ? html`<div class="activity">${entries.map((e) => html`<div class="activity-row">
+        <div class="when" title="${e.at} UTC">${timeAgo(e.at)}</div>
+        <div><strong>${e.actorName ?? 'System'}</strong> ${ACTION_TEXT[e.action] ?? e.action} ${e.target ?? ''}
+          ${e.details ? html`<span class="muted"> — ${e.details}</span>` : ''}</div>
+      </div>`)}</div>
+      ${entries.length < total ? html`<div class="load-more"><button class="btn" id="more">Show more (${entries.length} of ${total})</button></div>` : ''}`
+        : empty('📋', 'Nothing logged yet.')}`);
+    $('#more', body)?.addEventListener('click', (ev) => {
+      ev.target.disabled = true;
+      load();
+    });
+  };
+  await load();
+}
+
 // --------------------------------------------------------------- settings
+const fmtSize = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`);
+const REASON = { auto: 'Automatic', manual: 'Manual', 'pre-restore': 'Before a restore', uploaded: 'Uploaded' };
+
 async function settingsTab(body) {
   const c = state.config;
+  const { backups } = await api.get('/admin/backups');
   body.innerHTML = String(html`
     <div class="grid grid-2">
       <form class="panel form" id="settings-form">
@@ -247,13 +399,26 @@ async function settingsTab(body) {
         <div><button class="btn btn-red">Save settings</button></div>
       </form>
       <div class="panel form">
-        <h3 class="panel-title">Backup</h3>
-        <p class="muted" style="margin:0">Download every account (no passwords), run and setting as JSON. For a full restore-able backup,
-          copy the <code>data/</code> folder (database + uploaded images) while the server is stopped.</p>
-        <div><a class="btn" href="/api/admin/export" download>⬇ Download JSON backup</a></div>
-        <p class="muted" style="margin:0">Each map leaderboard also has a CSV export button.</p>
+        <h3 class="panel-title">Backups</h3>
+        <p class="muted" style="margin:0">The database is backed up automatically once a day (the last 14 are kept) into
+          <code>data/backups</code>. Uploaded images live in <code>data/uploads</code> and aren't inside backups — copy that folder too.</p>
+        <div class="row">
+          <button class="btn" id="backup-now">💾 Back up now</button>
+          <label class="btn btn-ghost" style="position:relative">⬆ Restore from file
+            <input type="file" id="restore-file" accept=".db,application/octet-stream,application/x-sqlite3" style="position:absolute;inset:0;opacity:0;cursor:pointer" aria-label="Restore from a backup file"></label>
+          <a class="btn btn-ghost" href="/api/admin/export" download>⬇ JSON export</a>
+        </div>
+        ${backups.length ? html`<div class="table-wrap"><table class="board backup-list" style="min-width:0">
+          <thead><tr><th>When</th><th>Type</th><th>Size</th><th></th></tr></thead>
+          <tbody>${backups.map((b) => html`<tr style="cursor:default">
+            <td title="${b.createdAt}">${new Date(b.createdAt).toLocaleString()}</td>
+            <td class="muted">${REASON[b.reason]}</td><td class="muted num">${fmtSize(b.size)}</td>
+            <td><a class="btn btn-sm btn-ghost" href="/api/admin/backups/${encodeURIComponent(b.name)}/download" download>Download</a>
+              <button class="btn btn-sm" data-restore="${b.name}">Restore</button></td>
+          </tr>`)}</tbody></table></div>` : html`<p class="dim">No backups yet — the first automatic one runs shortly after the server starts.</p>`}
       </div>
     </div>`);
+
   $('#settings-form', body).addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
@@ -266,5 +431,41 @@ async function settingsTab(body) {
       toast(err.message, 'err');
     }
   });
-}
+  $('#backup-now', body).addEventListener('click', async () => {
+    try {
+      await api.post('/admin/backups');
+      toast('Backup saved.');
+      await settingsTab(body);
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
 
+  // Restoring replaces everything and signs everyone out, the admin included.
+  const restored = async (send) => {
+    const ok = await confirmDialog('Restore this backup?',
+      'Everything — survivors, runs, comments and settings — is replaced with the backup. A safety copy of the current data is saved first, and everyone (you too) is logged out.',
+      { ok: 'Restore' });
+    if (!ok) return;
+    try {
+      await send();
+      state.me = null;
+      state.maps = null;
+      state.config = await api.get('/config');
+      applyConfig();
+      toast('Backup restored. Log in again.');
+      navigate('/login');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+  $$('[data-restore]', body).forEach((b) => b.addEventListener('click', () => restored(() => api.post(`/admin/backups/${encodeURIComponent(b.dataset.restore)}/restore`))));
+  $('#restore-file', body).addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    const fd = new FormData();
+    fd.set('backup', file);
+    restored(() => api.post('/admin/backups/upload-restore', fd));
+  });
+}

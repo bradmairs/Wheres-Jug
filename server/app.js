@@ -11,6 +11,9 @@ import {
 } from './auth.js';
 import { GAMES, MAPS, MAP_BY_ID, PLATFORMS, PERKS, PERK_IDS } from './maps.js';
 import { computeAchievements, ACHIEVEMENTS } from './achievements.js';
+import { registerSocialRoutes, REACTIONS } from './social.js';
+import { registerInviteRoutes } from './invites.js';
+import { createBackups, registerBackupRoutes } from './backups.js';
 
 const ROOT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
@@ -33,7 +36,7 @@ const fail = (status, message) => {
   throw new HttpError(status, message);
 };
 
-export function createApp({ dataDir, secureCookies = false } = {}) {
+export function createApp({ dataDir, secureCookies = false, autoBackups = false } = {}) {
   const db = openDatabase(dataDir);
   const uploadDir = path.join(dataDir, 'uploads');
   fs.mkdirSync(uploadDir, { recursive: true });
@@ -87,17 +90,20 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
   function serializeScore(row, users) {
     const player = users.get(row.user_id);
     const submitter = users.get(row.submitted_by);
-    const stats = (o) => ({ kills: o.kills ?? null, points: o.points ?? null, downs: o.downs ?? null });
+    const stats = (o) => ({
+      kills: o.kills ?? null, points: o.points ?? null, downs: o.downs ?? null, character: o.character ?? null,
+    });
     const teammates = JSON.parse(row.teammates || '[]').map((t) => {
       const u = t.userId ? users.get(t.userId) : null;
       return u
-        ? { userId: u.id, name: u.display_name, perk: u.perk, ...stats(t) }
+        ? { userId: u.id, name: u.display_name, username: u.username, perk: u.perk, ...stats(t) }
         : { userId: null, name: t.name, ...stats(t) };
     });
-    // A solo run's own numbers are the player's numbers.
+    // A solo run's own numbers are the player's numbers; the character is always in owner_stats.
+    const ownerStats = JSON.parse(row.owner_stats || '{}');
     const playerStats = row.player_count === 1
-      ? stats(row)
-      : stats(JSON.parse(row.owner_stats || '{}'));
+      ? { ...stats(row), character: ownerStats.character ?? null }
+      : stats(ownerStats);
     return {
       id: row.id,
       mapId: row.map_id,
@@ -115,17 +121,73 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
       notes: row.notes,
       achievedOn: row.achieved_on,
       verified: !!row.verified,
+      verifyRequested: !!row.verify_requested_at && !row.verified,
+      commentCount: row.comment_count ?? 0,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
-      player: player ? { id: player.id, name: player.display_name, perk: player.perk, ...playerStats } : null,
+      player: player
+        ? { id: player.id, name: player.display_name, username: player.username, perk: player.perk, ...playerStats }
+        : null,
       submittedBy: submitter ? { id: submitter.id, name: submitter.display_name } : null,
     };
   }
 
-  const allScores = () => {
+  // Every score query selects these columns, so serializeScore always has the comment count.
+  const SCORE_COLS = 's.*, (SELECT COUNT(*) FROM run_comments c WHERE c.score_id = s.id) AS comment_count';
+  // Ranking in SQL; must match compareScores below (a test checks they agree).
+  const POINTS_MAPS = MAPS.filter((m) => m.rankBy === 'points').map((m) => `'${m.id}'`).join(', ');
+  const RANK_ORDER = `
+    CASE WHEN s.map_id IN (${POINTS_MAPS}) THEN COALESCE(s.points, -1) ELSE COALESCE(s.round, 0) END DESC,
+    CASE WHEN s.map_id IN (${POINTS_MAPS}) THEN 0 ELSE COALESCE(s.time_seconds, 9e15) END ASC,
+    COALESCE(s.points, -1) DESC, s.id ASC`;
+  // The day a run counts for: when it was played, or when it was logged.
+  const RUN_DATE = "COALESCE(s.achieved_on, date(s.created_at))";
+  const INVOLVES = `(s.user_id = :uid OR EXISTS (
+    SELECT 1 FROM json_each(s.teammates) j WHERE json_extract(j.value, '$.userId') = :uid))`;
+
+  const queryScores = (sql, params = {}) => {
     const users = usersById();
-    return db.prepare('SELECT * FROM scores ORDER BY created_at, id').all().map((r) => serializeScore(r, users));
+    return db.prepare(`SELECT ${SCORE_COLS} FROM scores s ${sql}`).all(params).map((r) => serializeScore(r, users));
   };
+  const allScores = () => queryScores('ORDER BY s.created_at, s.id');
+  const scoreById = (id) => queryScores('WHERE s.id = :id', { id })[0] ?? null;
+
+  // Periods for monthly and seasonal boards: 'all', 'YYYY-MM', 'YYYY-Qn' (seasons are calendar quarters).
+  const pad = (n) => String(n).padStart(2, '0');
+  function currentPeriods(now = new Date()) {
+    const y = now.getUTCFullYear();
+    return { month: `${y}-${pad(now.getUTCMonth() + 1)}`, season: `${y}-Q${Math.floor(now.getUTCMonth() / 3) + 1}` };
+  }
+  function periodFilter(period) {
+    if (!period || period === 'all') return { sql: '1', params: {} };
+    const p = currentPeriods()[period] ?? period;
+    let m = /^(\d{4})-(\d{2})$/.exec(p);
+    if (m && Number(m[2]) >= 1 && Number(m[2]) <= 12) {
+      return { sql: `substr(${RUN_DATE}, 1, 7) = :period`, params: { period: p } };
+    }
+    m = /^(\d{4})-Q([1-4])$/.exec(p);
+    if (m) {
+      const y = Number(m[1]);
+      const q = Number(m[2]);
+      const start = `${y}-${pad(q * 3 - 2)}-01`;
+      const end = q === 4 ? `${y + 1}-01-01` : `${y}-${pad(q * 3 + 1)}-01`;
+      return { sql: `${RUN_DATE} >= :pstart AND ${RUN_DATE} < :pend`, params: { pstart: start, pend: end } };
+    }
+    fail(400, 'Unknown period.');
+  }
+
+  const page = (q, { limit: def = 50, max = 200 } = {}) => ({
+    offset: Math.max(0, Number.parseInt(q.offset, 10) || 0),
+    limit: Math.min(max, Math.max(1, Number.parseInt(q.limit, 10) || def)),
+  });
+
+  // Admin activity log.
+  function audit(req, action, target, details = null) {
+    db.prepare('INSERT INTO audit_log (actor_id, actor_name, action, target, details) VALUES (?, ?, ?, ?, ?)')
+      .run(req.user?.id ?? null, req.user?.display_name ?? null, action, target ?? null,
+        details == null ? null : String(details).slice(0, 500));
+  }
+  const runLabel = (row) => `run #${row.id ?? row} on ${MAP_BY_ID.get(row.map_id ?? row.mapId)?.name ?? 'unknown map'}`;
 
   // Ranking: round maps go by round, then faster game time, then points; arcade goes by points.
   const nullsLast = (v, dir) => (v == null ? (dir > 0 ? Infinity : -Infinity) : v);
@@ -153,8 +215,8 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     return member?.kills ?? s.kills ?? 0;
   };
 
-  function rankList(scores, map, { best }) {
-    const sorted = [...scores].sort(compareScores(map));
+  function rankList(scores, map, { best, sorted: presorted = false }) {
+    const sorted = presorted ? scores : [...scores].sort(compareScores(map));
     const seen = new Set();
     const out = [];
     for (const s of sorted) {
@@ -168,19 +230,33 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     return out;
   }
 
-  function mapRecords(scores) {
-    const byMap = new Map(MAPS.map((m) => [m.id, []]));
-    for (const s of scores) byMap.get(s.mapId)?.push(s);
-    const result = {};
-    for (const map of MAPS) {
-      const list = byMap.get(map.id);
-      const cmp = compareScores(map);
-      const solo = list.filter((s) => s.playerCount === 1).sort(cmp)[0] ?? null;
-      const coop = list.filter((s) => s.playerCount > 1).sort(cmp)[0] ?? null;
-      result[map.id] = { runs: list.length, solo, coop };
+  // The all-time solo and co-op record on every map, without loading every run.
+  function mapRecords() {
+    const users = usersById();
+    const counts = new Map(db.prepare('SELECT map_id, COUNT(*) AS n FROM scores GROUP BY map_id').all()
+      .map((r) => [r.map_id, r.n]));
+    const result = Object.fromEntries(MAPS.map((m) => [m.id, { runs: counts.get(m.id) ?? 0, solo: null, coop: null }]));
+    const rows = db.prepare(`
+      SELECT * FROM (
+        SELECT ${SCORE_COLS}, ROW_NUMBER() OVER (PARTITION BY s.map_id, s.player_count > 1 ORDER BY ${RANK_ORDER}) AS rn
+        FROM scores s
+      ) WHERE rn = 1`).all();
+    for (const row of rows) {
+      if (!result[row.map_id]) continue;
+      result[row.map_id][row.player_count > 1 ? 'coop' : 'solo'] = serializeScore(row, users);
     }
     return result;
   }
+  const recordHolders = (records) => {
+    const counts = new Map();
+    for (const r of Object.values(records)) {
+      for (const rec of [r.solo, r.coop]) {
+        if (!rec) continue;
+        for (const key of memberKeys(rec).filter((k) => k.startsWith('u'))) counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+    }
+    return counts;
+  };
 
   // ----------------------------------------------------------- validation
   const str = (v, max, label) => {
@@ -247,8 +323,16 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     const playerCount = int(body.playerCount, 'Players', { min: 1, max: 4, required: true });
     const round = int(body.round, 'Round', { min: 1, max: 1000, required: map.rankBy === 'round' });
 
+    const characters = new Set();
     const memberStats = (o, who) => {
       const out = {};
+      const character = str(o?.character, 40, `${who} character`);
+      if (character) {
+        if (!map.characters.includes(character)) fail(400, `${character} isn't playable on ${map.name}.`);
+        if (characters.has(character)) fail(400, `${character} can only be picked once per run.`);
+        characters.add(character);
+        out.character = character;
+      }
       const kills = int(o?.kills, `${who} kills`);
       const points = int(o?.points, `${who} points`, { max: 2_000_000_000 });
       const downs = int(o?.downs, `${who} downs`, { max: 100000 });
@@ -258,7 +342,7 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
       return out;
     };
     let ownerStats = {};
-    if (playerCount > 1 && body.playerStats) {
+    if (body.playerStats) {
       let raw;
       try {
         raw = typeof body.playerStats === 'string' ? JSON.parse(body.playerStats) : body.playerStats;
@@ -266,6 +350,8 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
         fail(400, 'Player stats were not sent correctly.');
       }
       ownerStats = memberStats(raw, 'Your');
+      // Solo runs keep their numbers on the run itself; only the character is per member.
+      if (playerCount === 1) ownerStats = ownerStats.character ? { character: ownerStats.character } : {};
     }
 
     let teammates = [];
@@ -389,7 +475,9 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
   // Private mode: everything but login/setup/config needs an account.
   const OPEN_PATHS = new Set(['/config', '/login', '/logout', '/setup', '/me']);
   const privacyGate = (req, _res, next) => {
-    if (req.user || OPEN_PATHS.has(req.path) || getSetting('publicView') === 'true') return next();
+    if (req.user || OPEN_PATHS.has(req.path) || req.path.startsWith('/invites/') || getSetting('publicView') === 'true') {
+      return next();
+    }
     next(new HttpError(401, 'This leaderboard is private. Log in to view it.'));
   };
 
@@ -419,6 +507,7 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
       platforms: PLATFORMS,
       perks: PERKS,
       achievements: ACHIEVEMENTS,
+      reactions: REACTIONS,
     });
   });
 
@@ -452,7 +541,12 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     res.json({ ok: true });
   });
 
-  api.get('/me', (req, res) => res.json({ user: publicUser(req.user) }));
+  const pendingVerifications = () => db.prepare(
+    'SELECT COUNT(*) AS n FROM scores WHERE verify_requested_at IS NOT NULL AND verified = 0').get().n;
+  api.get('/me', (req, res) => res.json({
+    user: publicUser(req.user),
+    pendingVerifications: req.user?.role === 'admin' ? pendingVerifications() : undefined,
+  }));
 
   api.patch('/me', requireUser, (req, res) => {
     const displayName = validateDisplayName(req.body.displayName, req.user.display_name);
@@ -473,7 +567,7 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
   });
 
   api.get('/maps', (req, res) => {
-    const records = mapRecords(allScores());
+    const records = mapRecords();
     res.json({
       maps: MAPS.map((m) => ({ ...m, image: mapImage(m.id), ...records[m.id] })),
     });
@@ -481,24 +575,53 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
 
   api.get('/maps/:id', (req, res) => {
     const map = MAP_BY_ID.get(req.params.id) ?? fail(404, 'No such map.');
-    const scores = allScores().filter((s) => s.mapId === map.id);
-    const best = req.query.best !== '0';
-    const lists = {
-      solo: rankList(scores.filter((s) => s.playerCount === 1), map, { best }),
-      coop: rankList(scores.filter((s) => s.playerCount > 1), map, { best }),
-    };
-    const rounds = scores.map((s) => s.round).filter((r) => r != null);
+    const agg = db.prepare(`
+      SELECT COUNT(*) AS runs, AVG(s.round) AS avg_round, SUM(s.easter_egg) AS eggs, SUM(COALESCE(s.kills, 0)) AS kills
+      FROM scores s WHERE s.map_id = ?`).get(map.id);
+    const players = db.prepare(`
+      SELECT COUNT(*) AS n FROM (
+        SELECT 'u' || s.user_id FROM scores s WHERE s.map_id = :map
+        UNION
+        SELECT CASE WHEN json_extract(j.value, '$.userId') IS NOT NULL THEN 'u' || json_extract(j.value, '$.userId')
+          ELSE 'n' || lower(json_extract(j.value, '$.name')) END
+        FROM scores s, json_each(s.teammates) j WHERE s.map_id = :map
+      )`).get({ map: map.id }).n;
+    const months = db.prepare(`SELECT DISTINCT substr(${RUN_DATE}, 1, 7) AS m FROM scores s WHERE s.map_id = ? ORDER BY m DESC`)
+      .all(map.id).map((r) => r.m);
     res.json({
       map: { ...map, image: mapImage(map.id) },
-      ...lists,
       stats: {
-        runs: scores.length,
-        players: new Set(scores.flatMap(memberKeys)).size,
-        averageRound: rounds.length ? Math.round(rounds.reduce((a, b) => a + b, 0) / rounds.length) : null,
-        easterEggs: scores.filter((s) => s.easterEgg).length,
-        totalKills: scores.reduce((a, s) => a + (s.kills ?? 0), 0),
+        runs: agg.runs,
+        players,
+        averageRound: agg.avg_round == null ? null : Math.round(agg.avg_round),
+        easterEggs: agg.eggs ?? 0,
+        totalKills: agg.kills ?? 0,
       },
+      periods: { ...currentPeriods(), months },
     });
+  });
+
+  // One page of a map leaderboard. Filters run in SQL; "best run per survivor" dedupes after ranking.
+  api.get('/maps/:id/board', (req, res) => {
+    const map = MAP_BY_ID.get(req.params.id) ?? fail(404, 'No such map.');
+    const mode = req.query.mode === 'coop' ? 'coop' : 'solo';
+    const where = ['s.map_id = :map', mode === 'coop' ? 's.player_count > 1' : 's.player_count = 1'];
+    const params = { map: map.id };
+    if (mode === 'coop' && ['2', '3', '4'].includes(req.query.size)) {
+      where.push('s.player_count = :size');
+      params.size = Number(req.query.size);
+    }
+    if (req.query.platform) {
+      where.push('s.platform = :platform');
+      params.platform = String(req.query.platform);
+    }
+    const period = periodFilter(req.query.period);
+    where.push(period.sql);
+    Object.assign(params, period.params);
+    const ranked = rankList(queryScores(`WHERE ${where.join(' AND ')} ORDER BY ${RANK_ORDER}`, params), map,
+      { best: req.query.best !== '0', sorted: true });
+    const { offset, limit } = page(req.query);
+    res.json({ rows: ranked.slice(offset, offset + limit), total: ranked.length, offset, limit });
   });
 
   const squadStatsText = (s) => [s.player, ...s.teammates]
@@ -509,33 +632,26 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
 
   api.get('/maps/:id/scores.csv', (req, res) => {
     const map = MAP_BY_ID.get(req.params.id) ?? fail(404, 'No such map.');
-    const scores = rankList(allScores().filter((s) => s.mapId === map.id), map, { best: false });
+    const scores = rankList(queryScores(`WHERE s.map_id = :map ORDER BY ${RANK_ORDER}`, { map: map.id }), map,
+      { best: false, sorted: true });
     const cell = (v) => {
       let s = v == null ? '' : String(v);
       if (/^[=+\-@]/.test(s)) s = `'${s}`;
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
     };
     const header = ['Rank', 'Player', 'Players', 'Teammates', 'Round', 'Points', 'Kills', 'Downs', 'Game time (s)',
-      'Easter egg', 'Platform', 'Date', 'Verified', 'Proof', 'Squad stats'];
+      'Easter egg', 'Platform', 'Date', 'Verified', 'Proof', 'Squad stats', 'Characters'];
     const rows = scores.map((s) => [s.rank, s.player?.name, s.playerCount, s.teammates.map((t) => t.name).join('; '),
       s.round, s.points, s.kills, s.downs, s.timeSeconds, s.easterEgg ? 'yes' : '', s.platform, s.achievedOn,
-      s.verified ? 'yes' : '', s.proofUrl, s.playerCount > 1 ? squadStatsText(s) : '']);
+      s.verified ? 'yes' : '', s.proofUrl, s.playerCount > 1 ? squadStatsText(s) : '',
+      [s.player, ...s.teammates].filter((m) => m?.character).map((m) => `${m.name}: ${m.character}`).join('; ')]);
     res.type('text/csv').attachment(`${map.id}-leaderboard.csv`)
       .send([header, ...rows].map((r) => r.map(cell).join(',')).join('\n'));
   });
 
   api.get('/stats', (req, res) => {
-    const scores = allScores();
-    const records = mapRecords(scores);
-    const recordCounts = new Map();
-    for (const r of Object.values(records)) {
-      for (const rec of [r.solo, r.coop]) {
-        if (!rec) continue;
-        for (const k of memberKeys(rec).filter((key) => key.startsWith('u'))) {
-          recordCounts.set(k, (recordCounts.get(k) ?? 0) + 1);
-        }
-      }
-    }
+    const records = mapRecords();
+    const recordCounts = recordHolders(records);
     const users = usersById();
     const leaders = [...recordCounts.entries()]
       .map(([k, n]) => ({ user: users.get(Number(k.slice(1))), records: n }))
@@ -543,52 +659,72 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
       .sort((a, b) => b.records - a.records)
       .slice(0, 5)
       .map((x) => ({ id: x.user.id, name: x.user.display_name, perk: x.user.perk, records: x.records }));
-    const roundRuns = scores.filter((s) => s.round != null && MAP_BY_ID.get(s.mapId).rankBy === 'round');
-    const highest = roundRuns.sort((a, b) => b.round - a.round || a.id - b.id)[0] ?? null;
+    const roundMaps = `s.map_id NOT IN (${POINTS_MAPS}) AND s.round IS NOT NULL`;
+    const highest = queryScores(`WHERE ${roundMaps} ORDER BY s.round DESC, s.id ASC LIMIT 1`)[0] ?? null;
+    const totals = db.prepare(`SELECT COUNT(*) AS runs, SUM(COALESCE(s.kills, 0)) AS kills, SUM(s.easter_egg) AS eggs
+      FROM scores s`).get();
+    const { month } = currentPeriods();
+    const thisMonth = periodFilter('month');
     res.json({
       totals: {
-        runs: scores.length,
+        runs: totals.runs,
         players: db.prepare('SELECT COUNT(*) AS n FROM users WHERE disabled = 0').get().n,
-        kills: scores.reduce((a, s) => a + (s.kills ?? 0), 0),
-        easterEggs: scores.filter((s) => s.easterEgg).length,
+        kills: totals.kills ?? 0,
+        easterEggs: totals.eggs ?? 0,
         mapsPlayed: Object.values(records).filter((r) => r.runs > 0).length,
       },
       highest,
       leaders,
-      recent: [...scores].sort((a, b) => b.id - a.id).slice(0, 12),
+      month: {
+        period: month,
+        top: queryScores(`WHERE ${roundMaps} AND ${thisMonth.sql} ORDER BY ${RANK_ORDER} LIMIT 5`, thisMonth.params),
+      },
+      recent: queryScores('ORDER BY s.id DESC LIMIT 12'),
     });
   });
 
-  function playerSummary(user, scores, records) {
-    const mine = scores.filter((s) => involvesUser(s, user.id));
-    const recordCount = Object.values(records)
-      .flatMap((r) => [r.solo, r.coop])
-      .filter((rec) => rec && involvesUser(rec, user.id)).length;
-    const rounds = mine.filter((s) => MAP_BY_ID.get(s.mapId).rankBy === 'round').map((s) => s.round);
-    return {
-      ...publicUser(user),
-      runs: mine.length,
-      highestRound: rounds.length ? Math.max(...rounds) : null,
-      records: recordCount,
-      mapsPlayed: new Set(mine.map((s) => s.mapId)).size,
-    };
+  // Per-player totals in one query: every run a player owns or was a registered teammate on.
+  function playerTotals() {
+    const rows = db.prepare(`
+      WITH members AS (
+        SELECT s.id AS score_id, s.user_id AS uid FROM scores s
+        UNION
+        SELECT s.id, json_extract(j.value, '$.userId') FROM scores s, json_each(s.teammates) j
+        WHERE json_extract(j.value, '$.userId') IS NOT NULL
+      )
+      SELECT m.uid, COUNT(*) AS runs, COUNT(DISTINCT s.map_id) AS maps,
+        MAX(CASE WHEN s.map_id NOT IN (${POINTS_MAPS}) THEN s.round END) AS highest
+      FROM members m JOIN scores s ON s.id = m.score_id GROUP BY m.uid`).all();
+    return new Map(rows.map((r) => [r.uid, r]));
   }
+  const playerSummary = (user, totals, holders) => ({
+    ...publicUser(user),
+    runs: totals.get(user.id)?.runs ?? 0,
+    highestRound: totals.get(user.id)?.highest ?? null,
+    records: holders.get(`u${user.id}`) ?? 0,
+    mapsPlayed: totals.get(user.id)?.maps ?? 0,
+  });
 
   api.get('/players', (req, res) => {
-    const scores = allScores();
-    const records = mapRecords(scores);
+    const totals = playerTotals();
+    const holders = recordHolders(mapRecords());
     const showDisabled = req.user?.role === 'admin';
     const users = db.prepare('SELECT * FROM users ORDER BY display_name COLLATE NOCASE').all()
       .filter((u) => showDisabled || !u.disabled);
-    res.json({ players: users.map((u) => playerSummary(u, scores, records)) });
+    res.json({ players: users.map((u) => playerSummary(u, totals, holders)) });
+  });
+
+  const RUNS_PAGE = 25;
+  const playerRunsPage = (userId, offset, limit) => ({
+    runs: queryScores(`WHERE ${INVOLVES} ORDER BY s.id DESC LIMIT :limit OFFSET :offset`, { uid: userId, limit, offset }),
+    total: db.prepare(`SELECT COUNT(*) AS n FROM scores s WHERE ${INVOLVES}`).get({ uid: userId }).n,
   });
 
   api.get('/players/:id', (req, res) => {
     const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(req.params.id));
     if (!user || (user.disabled && req.user?.role !== 'admin')) fail(404, 'No such player.');
-    const scores = allScores();
-    const records = mapRecords(scores);
-    const mine = scores.filter((s) => involvesUser(s, user.id));
+    const records = mapRecords();
+    const mine = queryScores(`WHERE ${INVOLVES} ORDER BY s.id`, { uid: user.id });
     const bests = MAPS.map((map) => {
       const runs = mine.filter((s) => s.mapId === map.id);
       const cmp = compareScores(map);
@@ -601,22 +737,45 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
         coopRecord: !!records[map.id].coop && involvesUser(records[map.id].coop, user.id),
       };
     });
+    const memberIn = (s) => (s.player?.id === user.id ? s.player : s.teammates.find((t) => t.userId === user.id));
+    const byCharacter = new Map();
+    for (const s of mine) {
+      const character = memberIn(s)?.character;
+      if (!character) continue;
+      const c = byCharacter.get(character) ?? { character, runs: 0, highestRound: null, kills: 0 };
+      c.runs += 1;
+      if (MAP_BY_ID.get(s.mapId).rankBy === 'round' && s.round != null) c.highestRound = Math.max(c.highestRound ?? 0, s.round);
+      c.kills += personalKills(s, user.id);
+      byCharacter.set(character, c);
+    }
     res.json({
       player: {
-        ...playerSummary(user, scores, records),
+        ...playerSummary(user, playerTotals(), recordHolders(records)),
         totalKills: mine.reduce((a, s) => a + personalKills(s, user.id), 0),
         easterEggs: mine.filter((s) => s.easterEgg).length,
         lastLogin: req.user?.role === 'admin' ? user.last_login : undefined,
       },
       bests,
       achievements: computeAchievements(mine, bests, (s) => personalKills(s, user.id)),
-      runs: [...mine].sort((a, b) => b.id - a.id),
+      characters: [...byCharacter.values()].sort((a, b) => b.runs - a.runs || a.character.localeCompare(b.character)),
+      // Compact history for the progress charts.
+      timeline: mine.map((s) => ({
+        id: s.id, mapId: s.mapId, date: s.achievedOn ?? s.createdAt.slice(0, 10), round: s.round, points: s.points,
+        playerCount: s.playerCount,
+      })),
+      ...playerRunsPage(user.id, 0, RUNS_PAGE),
     });
   });
 
+  api.get('/players/:id/runs', (req, res) => {
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(Number(req.params.id));
+    if (!user || (user.disabled && req.user?.role !== 'admin')) fail(404, 'No such player.');
+    const { offset, limit } = page(req.query, { limit: RUNS_PAGE });
+    res.json(playerRunsPage(user.id, offset, limit));
+  });
+
   api.get('/scores/:id', (req, res) => {
-    const row = db.prepare('SELECT * FROM scores WHERE id = ?').get(Number(req.params.id)) ?? fail(404, 'No such run.');
-    res.json({ score: serializeScore(row, usersById()) });
+    res.json({ score: scoreById(Number(req.params.id)) ?? fail(404, 'No such run.') });
   });
 
   const canEdit = (user, row) => user.role === 'admin' || row.user_id === user.id || row.submitted_by === user.id;
@@ -642,29 +801,29 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     `).run(v.map_id, v.user_id, req.user.id, v.player_count, v.round, v.points, v.kills, v.downs, v.time_seconds,
       v.platform, v.teammates, v.owner_stats, v.easter_egg, v.proof_url, req.file ? `/uploads/${req.file.filename}` : null,
       v.notes, v.achieved_on);
-    const row = db.prepare('SELECT * FROM scores WHERE id = ?').get(info.lastInsertRowid);
-    res.status(201).json({ score: serializeScore(row, usersById()) });
+    res.status(201).json({ score: scoreById(Number(info.lastInsertRowid)) });
   }));
 
   api.put('/scores/:id', requireUser, maybeUpload('proofImage'), cleanupOnError((req, res) => {
     const existing = db.prepare('SELECT * FROM scores WHERE id = ?').get(Number(req.params.id)) ?? fail(404, 'No such run.');
     if (!canEdit(req.user, existing)) fail(403, 'You can only edit your own runs.');
-    const v = validateScore({ ...req.body, mapId: existing.map_id }, { me: req.user, existing });
+    const v = validateScore({ ...req.body, mapId: req.body.mapId || existing.map_id }, { me: req.user, existing });
     let proofImage = existing.proof_image;
     if (req.file) proofImage = `/uploads/${req.file.filename}`;
     else if (bool(req.body.removeProofImage)) proofImage = null;
     // Edits by non-admins need re-verifying.
     const verified = req.user.role === 'admin' ? existing.verified : 0;
     db.prepare(`
-      UPDATE scores SET user_id = ?, player_count = ?, round = ?, points = ?, kills = ?, downs = ?, time_seconds = ?,
+      UPDATE scores SET map_id = ?, user_id = ?, player_count = ?, round = ?, points = ?, kills = ?, downs = ?, time_seconds = ?,
         platform = ?, teammates = ?, owner_stats = ?, easter_egg = ?, proof_url = ?, proof_image = ?, notes = ?, achieved_on = ?,
         verified = ?, updated_at = datetime('now')
       WHERE id = ?
-    `).run(v.user_id, v.player_count, v.round, v.points, v.kills, v.downs, v.time_seconds, v.platform, v.teammates,
+    `).run(v.map_id, v.user_id, v.player_count, v.round, v.points, v.kills, v.downs, v.time_seconds, v.platform, v.teammates,
       v.owner_stats, v.easter_egg, v.proof_url, proofImage, v.notes, v.achieved_on, verified, existing.id);
     if (proofImage !== existing.proof_image) removeUpload(existing.proof_image);
-    const row = db.prepare('SELECT * FROM scores WHERE id = ?').get(existing.id);
-    res.json({ score: serializeScore(row, usersById()) });
+    audit(req, 'run.edit', runLabel({ id: existing.id, map_id: v.map_id }),
+      v.map_id !== existing.map_id ? `moved from ${MAP_BY_ID.get(existing.map_id).name}` : null);
+    res.json({ score: scoreById(existing.id) });
   }));
 
   api.delete('/scores/:id', requireUser, (req, res) => {
@@ -672,13 +831,17 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     if (!canEdit(req.user, existing)) fail(403, 'You can only delete your own runs.');
     db.prepare('DELETE FROM scores WHERE id = ?').run(existing.id);
     removeUpload(existing.proof_image);
+    audit(req, 'run.delete', runLabel(existing),
+      `round ${existing.round ?? '—'}, ${existing.player_count === 1 ? 'solo' : `${existing.player_count} players`}`);
     res.json({ ok: true });
   });
 
   api.post('/scores/:id/verify', requireAdmin, (req, res) => {
     const verified = bool(req.body.verified) ? 1 : 0;
-    const info = db.prepare('UPDATE scores SET verified = ? WHERE id = ?').run(verified, Number(req.params.id));
-    if (!info.changes) fail(404, 'No such run.');
+    const existing = db.prepare('SELECT * FROM scores WHERE id = ?').get(Number(req.params.id)) ?? fail(404, 'No such run.');
+    // Verifying (or deciding not to) answers any pending request.
+    db.prepare('UPDATE scores SET verified = ?, verify_requested_at = NULL WHERE id = ?').run(verified, existing.id);
+    audit(req, verified ? 'run.verify' : 'run.unverify', runLabel(existing));
     res.json({ ok: true, verified: !!verified });
   });
 
@@ -703,6 +866,7 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     const info = db.prepare('INSERT INTO users (username, display_name, password_hash, role, perk) VALUES (?, ?, ?, ?, ?)')
       .run(username, validateDisplayName(req.body.displayName, username), hashPassword(password), role,
         validatePerk(req.body.perk) ?? PERKS[Math.floor(Math.random() * PERKS.length)].id);
+    audit(req, 'user.create', `@${username}`, role === 'admin' ? 'as admin' : null);
     res.status(201).json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid)) });
   });
 
@@ -728,6 +892,13 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
       db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
       if (user.id === req.user.id && !disabled) startSession(res, user.id);
     }
+    const changes = [
+      username !== user.username && `username → @${username}`,
+      role !== user.role && `role → ${role}`,
+      disabled !== !!user.disabled && (disabled ? 'disabled' : 're-enabled'),
+      req.body.password && 'password reset',
+    ].filter(Boolean);
+    audit(req, 'user.update', `@${user.username}`, changes.join(', ') || 'profile details');
     res.json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id)) });
   });
 
@@ -747,11 +918,34 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     }
     db.prepare('DELETE FROM users WHERE id = ?').run(user.id);
     proofs.forEach((p) => removeUpload(p.proof_image));
+    audit(req, 'user.delete', `@${user.username}`, `${proofs.length} run(s) removed`);
     res.json({ ok: true });
   });
 
+  // Runs waiting for an admin: requested ones first (oldest request first), then newest.
   admin.get('/runs', (req, res) => {
-    res.json({ runs: allScores().sort((a, b) => b.id - a.id) });
+    const filter = ['requested', 'unverified', 'all'].includes(req.query.filter) ? req.query.filter : 'unverified';
+    const where = { requested: 's.verify_requested_at IS NOT NULL AND s.verified = 0', unverified: 's.verified = 0', all: '1' }[filter];
+    const { offset, limit } = page(req.query, { limit: 30 });
+    res.json({
+      runs: queryScores(`WHERE ${where} ORDER BY (s.verify_requested_at IS NULL OR s.verified = 1), s.verify_requested_at,
+        s.id DESC LIMIT :limit OFFSET :offset`, { limit, offset }),
+      total: db.prepare(`SELECT COUNT(*) AS n FROM scores s WHERE ${where}`).get().n,
+      counts: {
+        requested: pendingVerifications(),
+        unverified: db.prepare('SELECT COUNT(*) AS n FROM scores WHERE verified = 0').get().n,
+      },
+    });
+  });
+
+  admin.get('/activity', (req, res) => {
+    const { offset, limit } = page(req.query, { limit: 50 });
+    res.json({
+      entries: db.prepare('SELECT * FROM audit_log ORDER BY id DESC LIMIT ? OFFSET ?').all(limit, offset).map((e) => ({
+        id: e.id, at: e.at, actorId: e.actor_id, actorName: e.actor_name, action: e.action, target: e.target, details: e.details,
+      })),
+      total: db.prepare('SELECT COUNT(*) AS n FROM audit_log').get().n,
+    });
   });
 
   admin.post('/maps/:id/image', maybeUpload('image'), cleanupOnError((req, res) => {
@@ -766,6 +960,7 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     db.prepare('INSERT INTO map_images (map_id, image) VALUES (?, ?) ON CONFLICT(map_id) DO UPDATE SET image = excluded.image')
       .run(map.id, image);
     if (previous && previous !== image) removeUpload(previous);
+    audit(req, 'map.image', map.name, req.file ? 'uploaded an image' : 'linked an image');
     res.json({ image });
   }));
 
@@ -774,6 +969,7 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     const previous = db.prepare('SELECT image FROM map_images WHERE map_id = ?').get(map.id)?.image;
     db.prepare('DELETE FROM map_images WHERE map_id = ?').run(map.id);
     removeUpload(previous);
+    audit(req, 'map.image-reset', map.name);
     res.json({ image: mapImage(map.id) });
   });
 
@@ -781,6 +977,7 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
     if (req.body.siteName !== undefined) setSetting('siteName', str(req.body.siteName, 40, 'Site name') ?? DEFAULT_SETTINGS.siteName);
     if (req.body.motd !== undefined) setSetting('motd', str(req.body.motd, 280, 'Message of the day') ?? '');
     if (req.body.publicView !== undefined) setSetting('publicView', bool(req.body.publicView) ? 'true' : 'false');
+    audit(req, 'settings.update', null, Object.keys(req.body).filter((k) => k in DEFAULT_SETTINGS).join(', '));
     res.json({ ok: true });
   });
 
@@ -793,6 +990,16 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
       scores: allScores(),
     });
   });
+
+  const ctx = {
+    db, dataDir, fail, HttpError, audit, str, int, bool, page, publicUser, startSession, scoreById, runLabel,
+    requireUser, requireAdmin, validateUsername, validatePassword, validateDisplayName, validatePerk, PERKS,
+  };
+  const backups = createBackups({ db, dataDir });
+  registerSocialRoutes(api, ctx);
+  registerInviteRoutes(api, admin, ctx);
+  registerBackupRoutes(admin, { ...ctx, backups });
+  if (autoBackups) backups.schedule();
 
   api.use('/admin', admin);
   api.use((_req, _res, next) => next(new HttpError(404, 'Not found.')));
@@ -818,5 +1025,6 @@ export function createApp({ dataDir, secureCookies = false } = {}) {
   });
 
   app.locals.db = db;
+  app.locals.backups = backups;
   return app;
 }

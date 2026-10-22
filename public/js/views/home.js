@@ -3,6 +3,7 @@ import { state } from '../app.js';
 import { html, fmtNum, timeAgo, roundMark, playerLink, perkBadge, mapImg, empty } from '../ui.js';
 import { openRunForm } from './runForm.js';
 import { mapCard } from './maps.js';
+import { periodLabel } from './map.js';
 
 export function describeRun(s, map) {
   const value = map.rankBy === 'points' ? `${fmtNum(s.points)} points` : `round ${s.round}`;
@@ -13,7 +14,7 @@ export function describeRun(s, map) {
 export async function homeView(root, _params, _query, stale) {
   const [stats, maps] = await Promise.all([api.get('/stats'), state.loadMaps(true)]);
   if (stale()) return;
-  const { totals, highest, leaders, recent } = stats;
+  const { totals, highest, leaders, recent, month } = stats;
   const highMap = highest && state.mapById(highest.mapId);
   const heroMap = highMap ?? maps.find((m) => m.id === 'origins');
 
@@ -69,6 +70,21 @@ export async function homeView(root, _params, _query, stale) {
           : empty('🏆', 'No records yet. Every map is up for grabs.')}
       </div>
     </div>
+
+    <section class="section">
+      <div class="section-head"><h2>This month</h2><span class="muted">${periodLabel(month.period)}</span></div>
+      ${month.top.length
+        ? html`<div class="leaders">${month.top.map((s, i) => {
+            const map = state.mapById(s.mapId);
+            return html`<a class="leader" href="#/maps/${map.id}?period=month${s.playerCount > 1 ? '&mode=coop' : ''}">
+              <span class="rank ${i < 3 ? `rank-${i + 1}` : ''}">${i + 1}</span>${perkBadge(s.player?.perk, 30)}
+              <span><strong>${s.player?.name ?? 'Someone'}</strong>${s.teammates.length ? html` <span class="muted">+${s.teammates.length}</span>` : ''}
+                <span class="muted"> · ${map.name} · ${s.playerCount === 1 ? 'solo' : `${s.playerCount}P`}</span></span>
+              <span class="count" style="color:inherit">${roundMark(s.round)}</span>
+            </a>`;
+          })}</div>`
+        : empty('📅', 'No runs logged this month yet. First one in takes the top spot.')}
+    </section>
 
     <section class="section">
       <div class="section-head"><h2>Map records</h2><a class="btn btn-sm" href="#/maps">All ${maps.length} maps →</a></div>

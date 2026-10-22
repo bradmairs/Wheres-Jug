@@ -21,7 +21,12 @@ A dark, Zombies-themed high-score leaderboard for every **Call of Duty: Black Op
 - **Hall of Fame:** highest round ever, the players holding the most records, overall totals and a recent-activity feed.
 - **Head to Head:** compare two survivors' personal bests map by map.
 - **Mystery Box:** spin for a random map plus a challenge rule. Watch out for the teddy bear.
-- **Admin settings:** site name, a message-of-the-day banner, private mode (members only) and a JSON backup download.
+- **Characters:** pick who each squad member played as on maps with a named crew, and see per-character stats on profiles.
+- **Progress charts:** each profile charts a player's results over time on any map, with a personal-best line.
+- **Comments and reactions** on runs. Squad members can **request verification**, and the Admin menu shows how many requests are waiting.
+- **Monthly and seasonal boards:** filter any map's leaderboard to a month or a season (calendar quarter). The home page shows this month's top runs.
+- **Invite links:** admins send a one-time link and the new survivor picks their own username and password.
+- **Admin settings:** site name, a message-of-the-day banner, private mode (members only), an **activity log**, and **backups**: daily automatic copies, on-demand backups, download and restore.
 
 ## Running it
 
@@ -39,6 +44,7 @@ Open the site and create the admin account. Then go to **Admin → Survivors & l
 | `PORT`          | `3000`   | HTTP port                                                       |
 | `DATA_DIR`      | `./data` | Where the SQLite database and uploaded images are stored        |
 | `COOKIE_SECURE` | `false`  | Set `true` when serving over HTTPS so login cookies are Secure  |
+| `AUTO_BACKUPS`  | `true`   | Set `false` to turn off the daily automatic database backup     |
 
 ### Docker Compose
 
@@ -52,8 +58,15 @@ image live there, next to the code, so they survive rebuilds and are easy to bac
 
 ### Backups
 
-All data lives in `DATA_DIR` (`./data` by default, with or without Docker): `wheres-jug.db` plus the `uploads/` folder. To back up, copy that folder while the server
-is stopped. **Admin → Settings & backup** also offers a JSON export.
+All data lives in `DATA_DIR` (`./data` by default, with or without Docker):
+- `wheres-jug.db` is the database.
+- `uploads/` holds proof screenshots and custom map banners.
+- `backups/` holds database backups. One is made automatically each day (the last 14 are kept). Admins can also make one on
+  demand from **Admin → Settings & backup**, where every backup can be downloaded or restored. A safety copy is saved
+  before each restore.
+
+Backups cover the database only, so copy `uploads/` as well if you want screenshots kept. Copying the whole `data/`
+folder while the server is stopped is a complete backup.
 
 ## Versions
 

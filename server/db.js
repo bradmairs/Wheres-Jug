@@ -63,7 +63,50 @@ export function openDatabase(dataDir) {
     );
   `);
   // v1.1: per-member kills/points/downs for the run owner (teammates keep theirs in scores.teammates).
+  // v1.2: the owner's character also lives in owner_stats.
   const columns = db.prepare('PRAGMA table_info(scores)').all().map((c) => c.name);
   if (!columns.includes('owner_stats')) db.exec("ALTER TABLE scores ADD COLUMN owner_stats TEXT NOT NULL DEFAULT '{}'");
+  if (!columns.includes('verify_requested_at')) db.exec('ALTER TABLE scores ADD COLUMN verify_requested_at TEXT');
+
+  // v1.2: comments and reactions on runs, invite links, the admin activity log.
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS run_comments (
+      id         INTEGER PRIMARY KEY,
+      score_id   INTEGER NOT NULL REFERENCES scores(id) ON DELETE CASCADE,
+      user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      body       TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS run_comments_score ON run_comments(score_id);
+
+    CREATE TABLE IF NOT EXISTS run_reactions (
+      score_id INTEGER NOT NULL REFERENCES scores(id) ON DELETE CASCADE,
+      user_id  INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      emoji    TEXT NOT NULL,
+      PRIMARY KEY (score_id, user_id, emoji)
+    );
+
+    CREATE TABLE IF NOT EXISTS invites (
+      id         INTEGER PRIMARY KEY,
+      token_hash TEXT NOT NULL UNIQUE,
+      role       TEXT NOT NULL DEFAULT 'player' CHECK (role IN ('admin', 'player')),
+      note       TEXT,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      expires_at INTEGER NOT NULL,
+      used_at    TEXT,
+      used_by    INTEGER REFERENCES users(id) ON DELETE SET NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id         INTEGER PRIMARY KEY,
+      at         TEXT NOT NULL DEFAULT (datetime('now')),
+      actor_id   INTEGER,
+      actor_name TEXT,
+      action     TEXT NOT NULL,
+      target     TEXT,
+      details    TEXT
+    );
+  `);
   return db;
 }

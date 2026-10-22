@@ -18,4 +18,8 @@ Read [README.md](README.md) first. Where's Jug? follows the same versioning as t
 - All page output goes through the escaping `html` template in `public/js/ui.js`; only use `raw()` for markup built in code.
 - Uploads are PNG/JPEG/WebP/GIF only (never SVG) and are served from `DATA_DIR/uploads`.
 - Keep at least one active admin; the API refuses to demote, disable or delete the last one.
-- All data lives in `DATA_DIR` (`./data`, bind-mounted by `docker-compose.yml`).
+- All data lives in `DATA_DIR` (`./data`, bind-mounted by `docker-compose.yml`), including `backups/`.
+- Leaderboard ranking exists twice: `RANK_ORDER` (SQL) and `compareScores` (JS) in `server/app.js`. Change them together; `test/v12.test.js` checks they agree.
+- Schema changes are additive migrations in `server/db.js` (`ADD COLUMN`, `CREATE TABLE IF NOT EXISTS`), and backup restore copies only shared columns, so older backups still restore.
+- Fonts are bundled in `public/fonts` (from @fontsource, licenses alongside). Don't add requests to external hosts.
+- The progress chart colours (`.chart-wrap` in `style.css`) were checked with the dataviz palette validator against the panel surface. Re-check them if you change them.
