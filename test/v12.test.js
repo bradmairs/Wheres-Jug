@@ -88,7 +88,7 @@ test('SQL ranking matches the documented order, with paging', async () => {
 
 test('co-op board filters by size and platform on the server', async () => {
   await run(alice, { mapId: 'moon', playerCount: 2, round: 20, platform: 'PC', teammates: [{ userId: ids.bob }] });
-  await run(alice, { mapId: 'moon', playerCount: 3, round: 25, platform: 'PS3', teammates: [{ name: 'Takeo' }] });
+  await run(alice, { mapId: 'moon', playerCount: 3, round: 25, platform: 'PS5', teammates: [{ name: 'Takeo' }] });
   const size3 = (await anon('GET', '/api/maps/moon/board?mode=coop&size=3')).body;
   assert.deepEqual(size3.rows.map((s) => s.round), [25]);
   const pc = (await anon('GET', '/api/maps/moon/board?mode=coop&platform=PC')).body;
@@ -325,4 +325,20 @@ test('backups: create, download, restore (logs everyone out), upload-restore', a
   const rejected = await admin('POST', '/api/admin/backups/upload-restore', junk);
   assert.equal(rejected.status, 400);
   assert.equal((await anon('GET', '/api/stats')).body.totals.runs, 1);
+});
+
+test('PS3 was replaced by PS5, including runs logged as PS3', async () => {
+  const fresh = client();
+  await fresh('POST', '/api/login', { username: 'boss', password: 'element115' });
+  assert.ok((await anon('GET', '/api/config')).body.platforms.includes('PS5'));
+  assert.ok(!(await anon('GET', '/api/config')).body.platforms.includes('PS3'));
+  assert.equal((await fresh('POST', '/api/scores', { mapId: 'town', playerCount: 1, round: 9, platform: 'PS3' })).status, 400);
+  const s = await run(fresh, { mapId: 'town', playerCount: 1, round: 9, platform: 'PS5' });
+
+  // A run stored as PS3 before the change becomes PS5 when the app next opens the database.
+  const raw = new DatabaseSync(path.join(dataDir, 'wheres-jug.db'));
+  raw.prepare("UPDATE scores SET platform = 'PS3' WHERE id = ?").run(s.id);
+  raw.close();
+  const reopened = createApp({ dataDir });
+  assert.equal(reopened.locals.db.prepare('SELECT platform FROM scores WHERE id = ?').get(s.id).platform, 'PS5');
 });

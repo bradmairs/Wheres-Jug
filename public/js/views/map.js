@@ -98,6 +98,8 @@ export async function mapView(root, [id], query, stale) {
   $('#period', root).value = [...months, ...seasons].includes(period) ? period : 'all';
   period = $('#period', root).value;
 
+  // Game time is no longer entered; older runs that have one still show it.
+  let showTime = false;
   const rowHtml = (s) => html`<tr data-id="${s.id}" data-activate tabindex="0" aria-label="Rank ${s.rank}: open run details">
     <td><span class="rank ${s.rank <= 3 ? `rank-${s.rank}` : ''}">${s.rank}</span></td>
     <td>${squadCell(s)}</td>
@@ -105,7 +107,7 @@ export async function mapView(root, [id], query, stale) {
     <td class="num">${points ? (s.round ?? '—') : fmtNum(s.points)}</td>
     <td class="num">${fmtNum(s.kills)}</td>
     <td class="num">${s.downs ?? '—'}</td>
-    <td class="num">${fmtTime(s.timeSeconds)}</td>
+    ${showTime ? html`<td class="num">${fmtTime(s.timeSeconds)}</td>` : ''}
     ${mode === 'coop' ? html`<td class="num">${s.playerCount}P</td>` : ''}
     <td class="muted">${s.platform ?? '—'}</td>
     <td class="muted num">${fmtDate(s.achievedOn ?? s.createdAt)}</td>
@@ -124,12 +126,13 @@ export async function mapView(root, [id], query, stale) {
         `No ${mode === 'solo' ? 'solo' : 'co-op'} runs${when}${platform ? ` on ${platform}` : ''} yet. The record is wide open.`));
       return;
     }
+    showTime = rows.some((s) => s.timeSeconds != null);
     board.innerHTML = String(html`<div class="table-wrap"><table class="board">
       <caption class="sr-only">${map.name} ${mode === 'solo' ? 'solo' : 'co-op'} leaderboard, ${periodLabel(period)}</caption>
       <thead><tr>
         <th>#</th><th>${mode === 'solo' ? 'Survivor' : 'Squad'}</th>
         <th>${points ? 'Score' : 'Round'}</th>${points ? html`<th>Round</th>` : html`<th>Points</th>`}
-        <th>Kills</th><th>Downs</th><th>Game time</th>${mode === 'coop' ? html`<th>Size</th>` : ''}<th>Platform</th><th>Date</th><th></th>
+        <th>Kills</th><th>Downs</th>${showTime ? html`<th>Game time</th>` : ''}${mode === 'coop' ? html`<th>Size</th>` : ''}<th>Platform</th><th>Date</th><th></th>
       </tr></thead>
       <tbody>${rows.map(rowHtml)}</tbody>
     </table></div>
