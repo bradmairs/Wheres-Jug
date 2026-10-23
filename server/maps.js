@@ -175,7 +175,7 @@ for (const map of MAPS) map.characters = CREWS[MAP_CREW[map.id]] ?? [];
 
 export const MAP_BY_ID = new Map(MAPS.map((m) => [m.id, m]));
 
-export const PLATFORMS = ['PC', 'PS3', 'Xbox 360', 'Wii / Wii U', 'Xbox One / Series (BC)', 'Other'];
+export const PLATFORMS = ['PC', 'PS5', 'Xbox 360', 'Wii / Wii U', 'Xbox One / Series (BC)', 'Other'];
 
 export const PERKS = [
   { id: 'juggernog', name: 'Juggernog', color: '#c0392b' },

@@ -9,9 +9,10 @@ A dark, Zombies-themed high-score leaderboard for every **Call of Duty: Black Op
   Die Rise, Mob of the Dead, Buried, Origins. Each map has its own banner art. Admins can swap any banner for a real
   screenshot.
 - **Solo and co-op leaderboards** for each map, with 2-, 3- and 4-player filters, a platform filter, a best-run-per-survivor
-  toggle and CSV export. Runs are ranked by round, then faster game time, then points. Dead Ops Arcade is ranked by score.
-- **Detailed runs:** round, points, kills, downs, game time, platform, date, teammates, Easter egg completion, a proof
-  link (YouTube links embed) or screenshot upload, and notes.
+  toggle and CSV export. Runs are ranked by round; ties go to points (older runs that
+  recorded a game time break ties on the faster time first). Dead Ops Arcade is ranked by score.
+- **Detailed runs:** round, points, kills, downs, platform, date, teammates (each with optional kills, points and downs),
+  Easter egg completion, a proof screenshot, and notes.
 - **Linked teammates.** Co-op runs appear on every registered teammate's profile and count toward their records.
 - **Logins managed by an admin.** On first launch you create the admin account. The admin then creates logins, resets
   passwords, promotes or demotes admins, and disables or deletes accounts. Players can log and edit their own runs.
@@ -21,7 +22,6 @@ A dark, Zombies-themed high-score leaderboard for every **Call of Duty: Black Op
 - **Hall of Fame:** highest round ever, the players holding the most records, overall totals and a recent-activity feed.
 - **Head to Head:** compare two survivors' personal bests map by map.
 - **Mystery Box:** spin for a random map plus a challenge rule. Watch out for the teddy bear.
-- **Characters:** pick who each squad member played as on maps with a named crew, and see per-character stats on profiles.
 - **Progress charts:** each profile charts a player's results over time on any map, with a personal-best line.
 - **Comments and reactions** on runs. Squad members can **request verification**, and the Admin menu shows how many requests are waiting.
 - **Monthly and seasonal boards:** filter any map's leaderboard to a month or a season (calendar quarter). The home page shows this month's top runs.

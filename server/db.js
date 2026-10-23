@@ -108,5 +108,7 @@ export function openDatabase(dataDir) {
       details    TEXT
     );
   `);
+  // v1.21: PS3 was replaced by PS5 in the platform list.
+  db.exec("UPDATE scores SET platform = 'PS5' WHERE platform = 'PS3'");
   return db;
 }

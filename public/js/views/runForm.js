@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { state, dataChanged, navigate } from '../app.js';
-import { html, $, $$, fmtTime, openModal, toast, prepareImage } from '../ui.js';
+import { html, $, $$, openModal, toast, prepareImage } from '../ui.js';
 
 let playersCache = null;
 const loadPlayers = async () => {
@@ -77,7 +77,6 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
           <label class="field"><span id="points-label">Points</span><input type="text" name="points" inputmode="numeric" data-total="e.g. 1,250,000" placeholder="e.g. 1,250,000" value="${v.points ?? ''}"></label>
           <label class="field"><span id="kills-label">Kills</span><input type="text" name="kills" inputmode="numeric" data-total="" value="${v.kills ?? ''}"></label>
           <label class="field"><span id="downs-label">Downs</span><input type="number" name="downs" min="0" data-total="" value="${v.downs ?? ''}"></label>
-          <label class="field"><span>Game time</span><input type="text" name="time" placeholder="h:mm:ss" value="${v.timeSeconds != null ? fmtTime(v.timeSeconds) : ''}"></label>
           <label class="field"><span>Platform</span>
             <select name="platform"><option value="">—</option>${state.config.platforms.map((p) => html`<option ${p === v.platform ? 'selected' : ''}>${p}</option>`)}</select>
           </label>
@@ -87,7 +86,6 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
         <label class="check" id="ee-row" hidden><input type="checkbox" name="easterEgg" ${v.easterEgg ? 'checked' : ''}> <span>Completed the main Easter egg: <strong id="ee-name"></strong></span></label>
 
         <div class="form-grid">
-          <label class="field"><span>Proof link</span><input type="url" name="proofUrl" placeholder="YouTube / Twitch / clip URL" value="${v.proofUrl ?? ''}"></label>
           <label class="field"><span>Proof screenshot</span><input type="file" name="proofImage" accept="image/png,image/jpeg,image/webp,image/gif">
             <small>Big screenshots are shrunk before upload.</small>
             ${v.proofImage ? html`<label class="check" style="font-size:.85rem"><input type="checkbox" name="removeProofImage"> Remove current screenshot</label>` : ''}
@@ -113,6 +111,7 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
     v.playerCount > 1 ? statOf(v.player) : { ...statOf(null), character: v.player?.character ?? '' },
     ...v.teammates.map((t) => ({ name: t.userId && t.username ? `${t.name} (@${t.username})` : t.name, ...statOf(t) })),
   ];
+  const original = squad.map((e) => ({ name: e.name, character: e.character }));
   const ownerId = () => (form.userId ? Number(form.userId.value) : v.player?.id ?? state.me.id);
   const ownerName = () => players.find((p) => p.id === ownerId())?.displayName ?? v.player?.name ?? state.me.displayName;
   const currentMap = () => state.mapById(form.mapId.value);
@@ -123,14 +122,6 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
       const entry = (squad[Number(row.dataset.row)] ??= {});
       $$('input, select', row).forEach((inp) => { entry[inp.dataset.stat ?? 'name'] = inp.value; });
     });
-  };
-  const characterSelect = (entry, who) => {
-    const chars = currentMap()?.characters ?? [];
-    if (!chars.length) return '';
-    return html`<select class="char-select" data-stat="character" aria-label="${who} character">
-      <option value="">Character…</option>
-      ${chars.map((c) => html`<option ${c === entry?.character ? 'selected' : ''}>${c}</option>`)}
-    </select>`;
   };
   const statInputs = (entry, who) => html`${STATS.map((k) => html`
     <input type="text" inputmode="numeric" data-stat="${k}" value="${entry?.[k] ?? ''}"
@@ -147,33 +138,29 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
   const renderSquad = () => {
     $$('#pc-seg button', form).forEach((b) => b.classList.toggle('on', Number(b.dataset.n) === count));
     const coop = count > 1;
-    const hasChars = (currentMap()?.characters ?? []).length > 0;
     $('#kills-label', form).textContent = coop ? 'Team kills' : 'Kills';
     $('#downs-label', form).textContent = coop ? 'Team downs' : 'Downs';
     $('#points-label', form).textContent = coop ? `Team ${pointsWord().toLowerCase()}` : pointsWord();
     $$('[data-total]', form).forEach((inp) => { inp.placeholder = coop ? 'Blank = add up squad' : inp.dataset.total; });
-    const cls = `squad-row${hasChars ? ' with-char' : ''}`;
+    const cls = 'squad-row';
     if (!coop) {
-      $('#mates', form).innerHTML = hasChars ? String(html`
-        <div class="squad-grid"><div class="${cls}" data-row="0" style="grid-template-columns:minmax(130px,1fr) minmax(160px,1.4fr)">
-          <div class="squad-who">${ownerName()} <span class="dim">played as</span></div>${characterSelect(squad[0], ownerName())}
-        </div></div>`) : '';
+      $('#mates', form).innerHTML = '';
       return;
     }
     $('#mates', form).innerHTML = String(html`
       <div class="squad-grid">
-        <div class="squad-head${hasChars ? ' with-char' : ''}"><span>Squad</span>${hasChars ? html`<span>Character</span>` : ''}<span>Kills</span><span>Points</span><span>Downs</span></div>
+        <div class="squad-head"><span>Squad</span><span>Kills</span><span>Points</span><span>Downs</span></div>
         <div class="${cls}" data-row="0">
-          <div class="squad-who">${ownerName()} <span class="dim">(owner)</span></div>${characterSelect(squad[0], ownerName())}${statInputs(squad[0], ownerName())}
+          <div class="squad-who">${ownerName()} <span class="dim">(owner)</span></div>${statInputs(squad[0], ownerName())}
         </div>
         ${Array.from({ length: count - 1 }, (_, i) => html`<div class="${cls}" data-row="${i + 1}">
           <div class="mate-cell">
             <input type="text" list="player-names" data-mate placeholder="Teammate ${i + 1}" value="${squad[i + 1]?.name ?? ''}" maxlength="60" aria-label="Teammate ${i + 1} name">
             <span class="link-state"></span>
           </div>
-          ${characterSelect(squad[i + 1], `Teammate ${i + 1}`)}${statInputs(squad[i + 1], `Teammate ${i + 1}`)}
+          ${statInputs(squad[i + 1], `Teammate ${i + 1}`)}
         </div>`)}
-        <small class="dim">Pick teammates from the list to link the run to their profile, or type any name for a guest. Character, kills, points and downs are all optional.</small>
+        <small class="dim">Pick teammates from the list to link the run to their profile, or type any name for a guest. Kills, points and downs are optional.</small>
       </div>`);
     $$('[data-row]', form).forEach(linkState);
   };
@@ -212,8 +199,17 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
       return;
     }
     readSquad();
-    const stats = (entry) => Object.fromEntries([...STATS, 'character']
+    const stats = (entry) => Object.fromEntries(STATS
       .map((k) => [k, String(entry?.[k] ?? '').trim()]).filter(([, val]) => val !== ''));
+    // Characters, game time and proof links are no longer entered, but an edit keeps whatever a run
+    // already has. A stored character only stays while the map and that squad member are unchanged.
+    const sameMap = editing && mapIdValue === v.mapId;
+    const keptCharacter = (i) => {
+      if (!sameMap) return {};
+      if (i === 0) return ownerId() === v.player?.id && original[0].character ? { character: original[0].character } : {};
+      const before = original[i];
+      return before?.character && before.name === squad[i]?.name ? { character: before.character } : {};
+    };
     const teammates = [];
     for (const t of squad.slice(1, count)) {
       const r = resolveMate(t?.name ?? '', players, ownerId());
@@ -222,17 +218,19 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
         err.textContent = r.error;
         return;
       }
-      teammates.push({ ...(r.userId ? { userId: r.userId } : { name: r.name }), ...stats(t) });
+      teammates.push({ ...(r.userId ? { userId: r.userId } : { name: r.name }), ...stats(t), ...keptCharacter(squad.indexOf(t)) });
     }
 
     const fd = new FormData();
     fd.set('mapId', mapIdValue);
     fd.set('playerCount', String(count));
     fd.set('teammates', JSON.stringify(teammates));
-    fd.set('playerStats', JSON.stringify(count > 1 ? stats(squad[0]) : { character: squad[0]?.character ?? '' }));
-    for (const k of ['round', 'points', 'kills', 'downs', 'time', 'platform', 'achievedOn', 'proofUrl', 'notes']) {
+    fd.set('playerStats', JSON.stringify({ ...(count > 1 ? stats(squad[0]) : {}), ...keptCharacter(0) }));
+    for (const k of ['round', 'points', 'kills', 'downs', 'platform', 'achievedOn', 'notes']) {
       fd.set(k, form[k].value);
     }
+    if (editing && v.timeSeconds != null) fd.set('time', String(v.timeSeconds));
+    if (editing && v.proofUrl) fd.set('proofUrl', v.proofUrl);
     fd.set('easterEgg', form.easterEgg.checked ? 'true' : 'false');
     if (form.userId) fd.set('userId', form.userId.value);
     const btn = form.querySelector('button[type=submit]');

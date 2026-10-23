@@ -109,16 +109,19 @@ export async function playerView(root, [id], _query, stale) {
       <td>${map.name}</td>
       <td>${map.rankBy === 'points' ? fmtNum(s.points) : roundMark(s.round)}</td>
       <td class="muted">${s.playerCount === 1 ? 'Solo' : [s.player?.name, ...s.teammates.map((t) => t.name)].join(', ')}</td>
-      <td class="muted">${me?.character ?? '—'}</td>
+      ${showChars ? html`<td class="muted">${me?.character ?? '—'}</td>` : ''}
       <td class="num">${fmtNum(s.kills)}</td>
       <td class="num muted">${fmtDate(s.achievedOn ?? s.createdAt)}</td>
       <td>${flags(s)}</td>
     </tr>`;
   };
+  // Characters are no longer entered; the column only appears for older runs that have one.
+  let showChars = false;
   const drawHistory = () => {
+    showChars = runs.some((s) => [s.player, ...s.teammates].some((m) => m?.character));
     $('#history', root).innerHTML = String(runs.length
       ? html`<div class="table-wrap"><table class="board">
-        <thead><tr><th>Map</th><th>Result</th><th>Squad</th><th>Played as</th><th>Kills</th><th>Date</th><th></th></tr></thead>
+        <thead><tr><th>Map</th><th>Result</th><th>Squad</th>${showChars ? html`<th>Played as</th>` : ''}<th>Kills</th><th>Date</th><th></th></tr></thead>
         <tbody>${runs.map(historyRow)}</tbody></table></div>
         ${runs.length < data.total ? html`<div class="load-more"><button class="btn" id="more-runs">Show more (${runs.length} of ${data.total})</button></div>` : ''}`
       : empty('🧟', 'No runs logged yet.'));

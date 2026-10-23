@@ -90,7 +90,7 @@ export function openRunDetail(s) {
         <div><span>${team}Points</span>${fmtNum(s.points)}</div>
         <div><span>${team}Kills</span>${fmtNum(s.kills)}</div>
         <div><span>${team}Downs</span>${s.downs ?? '—'}</div>
-        <div><span>Game time</span>${fmtTime(s.timeSeconds)}</div>
+        ${s.timeSeconds != null ? html`<div><span>Game time</span>${fmtTime(s.timeSeconds)}</div>` : ''}
         <div><span>Platform</span>${s.platform ?? '—'}</div>
         <div><span>Played</span>${fmtDate(s.achievedOn)}</div>
       </div>
