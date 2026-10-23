@@ -1,4 +1,13 @@
 /* Where's Jug? — Black Ops Zombies theme */
+
+/* Fonts are bundled (public/fonts, from @fontsource; licenses alongside) so the site works offline. */
+@font-face { font-family: 'Black Ops One'; font-weight: 400; font-display: swap; src: url('/fonts/black-ops-one-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Creepster'; font-weight: 400; font-display: swap; src: url('/fonts/creepster-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Special Elite'; font-weight: 400; font-display: swap; src: url('/fonts/special-elite-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Oswald'; font-weight: 400; font-display: swap; src: url('/fonts/oswald-latin-400-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Oswald'; font-weight: 500; font-display: swap; src: url('/fonts/oswald-latin-500-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Oswald'; font-weight: 600; font-display: swap; src: url('/fonts/oswald-latin-600-normal.woff2') format('woff2'); }
+@font-face { font-family: 'Oswald'; font-weight: 700; font-display: swap; src: url('/fonts/oswald-latin-700-normal.woff2') format('woff2'); }
 :root {
   --bg: #070606;
   --bg-2: #0e0b0a;
@@ -470,3 +479,75 @@ table.board { width: 100%; border-collapse: collapse; min-width: 720px; }
   .feed-item .when { grid-column: 2; }
   .feed-item img { width: 52px; height: 34px; }
 }
+
+/* ------------------------------------------------------------ v1.2 */
+/* Keyboard focus: rows and cards that open things */
+[data-activate]:focus-visible, a:focus-visible, button:focus-visible, .chip:focus-visible {
+  outline: 2px solid var(--gold); outline-offset: 2px;
+}
+.board tbody tr[data-activate]:focus-visible { outline-offset: -2px; background: rgba(227, 179, 65, .08); }
+
+.nav-badge {
+  display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; margin-left: 6px;
+  border-radius: 99px; background: var(--red); color: #fff; font-size: .72rem; letter-spacing: 0;
+}
+
+.char-tag { font-size: .78rem; color: var(--muted); font-family: var(--font-type); }
+.char-select { max-width: 100%; }
+.squad-head.with-char, .squad-row.with-char { grid-template-columns: minmax(130px, 1.4fr) minmax(110px, 1.1fr) repeat(3, minmax(60px, .8fr)); }
+@media (max-width: 560px) {
+  .squad-row.with-char { grid-template-columns: repeat(3, 1fr); }
+  .squad-row.with-char > :nth-child(2) { grid-column: 1 / -1; }
+}
+.link-state { font-size: .75rem; color: var(--dim); padding: 0 4px; }
+.link-state.linked { color: var(--e115); }
+.link-state.warn { color: #ffb4b4; }
+.mate-cell { display: grid; gap: 2px; }
+
+.load-more { display: flex; justify-content: center; margin-top: 14px; }
+.period-select { width: auto; }
+
+/* Comments & reactions */
+.reactions { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0; }
+.reaction {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 99px; cursor: pointer;
+  border: 1px solid var(--line-2); background: rgba(0,0,0,.25); font-size: .95rem;
+}
+.reaction.mine { border-color: var(--gold); background: rgba(227, 179, 65, .14); }
+.reaction:disabled { cursor: default; }
+.reaction .n { font-size: .8rem; color: var(--muted); min-width: 1ch; }
+.comments { display: grid; gap: 10px; margin-top: 8px; }
+.comment { display: grid; grid-template-columns: auto 1fr auto; gap: 10px; align-items: start; padding: 10px; border-radius: 8px; background: rgba(0,0,0,.25); border: 1px solid var(--line); }
+.comment .who { font-weight: 600; }
+.comment .when { color: var(--dim); font-size: .78rem; margin-left: 6px; }
+.comment .body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.comment-form { display: flex; gap: 8px; margin-top: 10px; }
+.comment-form input { flex: 1; }
+.section-label { font-size: .74rem; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); margin: 18px 0 6px; }
+
+/* Progress chart */
+.chart-wrap { --surface-1: #141110; --series-1: #3987e5; --series-2: #d95926; --pb-line: #c3c2b7; --grid: #2e2623; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: .85rem; color: var(--muted); margin: 6px 0 4px; }
+.chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.chart-svg { width: 100%; height: auto; display: block; overflow: visible; }
+.chart-svg text { fill: var(--muted); font-family: var(--font-ui); font-size: 12px; }
+.chart-svg .value-label { fill: var(--text); font-weight: 600; }
+.chart-tip {
+  position: absolute; pointer-events: none; z-index: 5; padding: 8px 10px; border-radius: 8px; font-size: .85rem;
+  background: var(--panel-3); border: 1px solid var(--line-2); box-shadow: var(--shadow); white-space: nowrap;
+}
+.chart-tip strong { display: block; font-size: 1rem; }
+.chart-box { position: relative; }
+.chart-table { margin-top: 10px; }
+.chart-table summary { cursor: pointer; color: var(--muted); font-size: .85rem; }
+
+/* Invites & activity */
+.invite-link { display: flex; gap: 8px; }
+.invite-link input { font-family: var(--font-type); font-size: .85rem; }
+.activity { display: grid; gap: 6px; }
+.activity-row { display: grid; grid-template-columns: 150px 1fr; gap: 12px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: rgba(0,0,0,.2); }
+.activity-row .when { color: var(--dim); font-size: .82rem; }
+.activity-row .action { font-family: var(--font-type); color: var(--gold); font-size: .8rem; margin-right: 6px; }
+@media (max-width: 560px) { .activity-row { grid-template-columns: 1fr; } }
+.backup-list td, .backup-list th { white-space: nowrap; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }

@@ -101,6 +101,8 @@ export function toast(message, kind = 'ok') {
 
 export function openModal({ title, body, wide = false }) {
   const root = $('#modal-root');
+  // Focus goes back to whatever opened the modal (a row, a button) when it closes.
+  const opener = document.activeElement;
   root.innerHTML = String(html`
     <div class="modal-backdrop">
       <div class="modal" role="dialog" aria-modal="true" aria-label="${title}" style="${wide ? 'width:min(900px,100%)' : ''}">
@@ -112,6 +114,7 @@ export function openModal({ title, body, wide = false }) {
   const close = () => {
     root.innerHTML = '';
     document.removeEventListener('keydown', onKey);
+    if (opener?.isConnected) opener.focus();
   };
   const onKey = (e) => e.key === 'Escape' && close();
   document.addEventListener('keydown', onKey);
@@ -135,6 +138,37 @@ export function confirmDialog(title, message, { danger = true, ok = 'Confirm' } 
     $('[data-no]', m.el).onclick = () => { m.close(); resolve(false); };
     $('[data-yes]', m.el).onclick = () => { m.close(); resolve(true); };
   });
+}
+
+// Rows and cards that open something on click also open on Enter/Space when focused.
+// Mark them with data-activate and tabindex="0".
+document.addEventListener('keydown', (e) => {
+  if ((e.key !== 'Enter' && e.key !== ' ') || !e.target.matches?.('[data-activate]')) return;
+  e.preventDefault();
+  e.target.click();
+});
+
+// Shrinks big photos/screenshots in the browser before upload: longest side 1920px, WebP/JPEG.
+// GIFs (possibly animated) and images that are already small go up untouched.
+export async function prepareImage(file, { maxSide = 1920, quality = 0.85 } = {}) {
+  if (!file || file.type === 'image/gif' || !window.createImageBitmap) return file;
+  let bitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    return file;
+  }
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  if (scale === 1 && file.size < 1.5 * 1024 * 1024) return file;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+  canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise((r) => canvas.toBlob(r, 'image/webp', quality))
+    ?? await new Promise((r) => canvas.toBlob(r, 'image/jpeg', quality));
+  if (!blob || blob.size >= file.size) return file;
+  const ext = blob.type === 'image/webp' ? 'webp' : 'jpg';
+  return new File([blob], `${file.name.replace(/\.[^.]+$/, '') || 'image'}.${ext}`, { type: blob.type });
 }
 
 export const loading = (text = 'Loading…') => html`<div class="loading">${text}</div>`;

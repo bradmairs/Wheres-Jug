@@ -9,12 +9,13 @@ import { compareView } from './views/compare.js';
 import { boxView } from './views/box.js';
 import { adminView } from './views/admin.js';
 import { accountView } from './views/account.js';
-import { loginView, setupView } from './views/auth.js';
+import { loginView, setupView, inviteView } from './views/auth.js';
 import { openRunForm } from './views/runForm.js';
 
 export const state = {
   config: null,
   me: null,
+  pendingVerifications: 0,
   maps: null,
   async loadMaps(force = false) {
     if (!this.maps || force) this.maps = (await api.get('/maps')).maps;
@@ -40,6 +41,7 @@ const routes = [
   [/^\/account$/, accountView, 'account', 'user'],
   [/^\/login$/, loginView, 'login'],
   [/^\/setup$/, setupView, 'setup'],
+  [/^\/invite\/([\w-]+)$/, inviteView, 'login'],
 ];
 
 export const navigate = (path) => {
@@ -61,7 +63,10 @@ function renderNav(section) {
     ${link('#/players', 'Survivors', 'players')}
     ${link('#/compare', 'Head to Head', 'compare')}
     ${link('#/box', 'Mystery Box', 'box')}
-    ${me && me.role === 'admin' ? link('#/admin', 'Admin', 'admin') : ''}
+    ${me && me.role === 'admin'
+      ? html`<a href="#/admin" class="${section === 'admin' ? 'active' : ''}">Admin${state.pendingVerifications
+        ? html`<span class="nav-badge" title="Runs waiting for verification">${state.pendingVerifications}</span>` : ''}</a>`
+      : ''}
     <span class="spacer"></span>
     ${me
       ? html`
@@ -97,7 +102,8 @@ export async function render() {
   $('#nav').classList.remove('open');
 
   if (state.config.needsSetup && path !== '/setup') return navigate('/setup');
-  if (!state.config.publicView && !state.me && path !== '/login' && path !== '/setup') return navigate('/login');
+  const open = path === '/login' || path === '/setup' || path.startsWith('/invite/');
+  if (!state.config.publicView && !state.me && !open) return navigate('/login');
 
   const match = routes.map(([re, view, section, needs]) => ({ m: path.match(re), view, section, needs })).find((r) => r.m);
   renderNav(match?.section);
@@ -122,9 +128,17 @@ export async function render() {
   if (token === renderToken) window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
+// Re-reads who is logged in (and, for admins, how many runs are waiting) without a page load.
+export async function refreshMe() {
+  const me = await api.get('/me');
+  state.me = me.user;
+  state.pendingVerifications = me.pendingVerifications ?? 0;
+}
+
 // Called after a run is added/edited/deleted so cached map stats refresh.
 export async function dataChanged() {
   state.maps = null;
+  if (state.isAdmin()) await refreshMe();
   await render();
 }
 
@@ -132,6 +146,7 @@ async function boot() {
   const [config, me] = await Promise.all([api.get('/config'), api.get('/me')]);
   state.config = config;
   state.me = me.user;
+  state.pendingVerifications = me.pendingVerifications ?? 0;
   setPerks(config.perks);
   applyConfig();
   $('#nav-toggle').addEventListener('click', () => {

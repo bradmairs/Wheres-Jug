@@ -1,6 +1,6 @@
 import { api } from '../api.js';
 import { state, dataChanged, navigate } from '../app.js';
-import { html, $, $$, fmtTime, openModal, toast } from '../ui.js';
+import { html, $, $$, fmtTime, openModal, toast, prepareImage } from '../ui.js';
 
 let playersCache = null;
 const loadPlayers = async () => {
@@ -10,6 +10,27 @@ const loadPlayers = async () => {
 export const forgetPlayers = () => {
   playersCache = null;
 };
+
+const STATS = ['kills', 'points', 'downs'];
+const pickerValue = (p) => `${p.displayName} (@${p.username})`;
+
+// Turns what was typed in a teammate box into a linked account, a guest name, or a problem to fix.
+function resolveMate(value, players, ownerId) {
+  const v = value.trim();
+  if (!v) return null;
+  const others = players.filter((p) => p.id !== ownerId);
+  const handle = /\(@([\w.-]+)\)\s*$/.exec(v) ?? /^@([\w.-]+)$/.exec(v);
+  if (handle) {
+    const p = players.find((x) => x.username.toLowerCase() === handle[1].toLowerCase());
+    if (!p) return { error: `No survivor is @${handle[1]}.` };
+    if (p.id === ownerId) return { error: "That's the run's owner." };
+    return { userId: p.id, label: `Linked to @${p.username}` };
+  }
+  const byName = others.filter((p) => p.displayName.toLowerCase() === v.toLowerCase());
+  if (byName.length > 1) return { error: `${byName.length} survivors are called “${v}” — pick one from the list.` };
+  const p = byName[0] ?? others.find((x) => x.username.toLowerCase() === v.toLowerCase());
+  return p ? { userId: p.id, label: `Linked to @${p.username}` } : { name: v, label: 'Guest (no account)' };
+}
 
 // Opens the add/edit form. Pass { score } to edit, or { mapId, playerCount } to prefill a new run.
 export async function openRunForm({ score = null, mapId = null, playerCount = 1 }) {
@@ -21,7 +42,7 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
   // A co-op total that was added up from the squad is shown blank, so editing a member re-adds it.
   if (editing && v.playerCount > 1) {
     v = { ...v };
-    for (const k of ['kills', 'points', 'downs']) {
+    for (const k of STATS) {
       const parts = [v.player?.[k], ...v.teammates.map((t) => t[k])].filter((x) => x != null);
       if (parts.length && parts.reduce((a, b) => a + b, 0) === v[k]) v[k] = null;
     }
@@ -33,7 +54,7 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
       <form class="form" id="run-form" novalidate>
         <div class="form-grid">
           <label class="field" style="grid-column:1/-1"><span>Map</span>
-            <select name="mapId" required ${editing ? 'disabled' : ''}>
+            <select name="mapId" required>
               <option value="">Choose a map…</option>
               ${['bo1', 'bo2'].map((g) => html`<optgroup label="${g === 'bo1' ? 'Black Ops' : 'Black Ops II'}">
                 ${maps.filter((x) => x.game === g).map((x) => html`<option value="${x.id}" ${x.id === v.mapId ? 'selected' : ''}>${x.name}</option>`)}
@@ -49,7 +70,7 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
           <div class="seg" id="pc-seg">${[1, 2, 3, 4].map((n) => html`<button type="button" data-n="${n}">${n === 1 ? 'Solo' : `${n} players`}</button>`)}</div>
         </div>
         <div id="mates"></div>
-        <datalist id="player-names">${players.map((p) => html`<option value="${p.displayName}">`)}</datalist>
+        <datalist id="player-names">${players.map((p) => html`<option value="${pickerValue(p)}">`)}</datalist>
 
         <div class="form-grid">
           <label class="field"><span id="round-label">Round</span><input type="number" name="round" min="1" max="1000" inputmode="numeric" value="${v.round ?? ''}"></label>
@@ -68,6 +89,7 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
         <div class="form-grid">
           <label class="field"><span>Proof link</span><input type="url" name="proofUrl" placeholder="YouTube / Twitch / clip URL" value="${v.proofUrl ?? ''}"></label>
           <label class="field"><span>Proof screenshot</span><input type="file" name="proofImage" accept="image/png,image/jpeg,image/webp,image/gif">
+            <small>Big screenshots are shrunk before upload.</small>
             ${v.proofImage ? html`<label class="check" style="font-size:.85rem"><input type="checkbox" name="removeProofImage"> Remove current screenshot</label>` : ''}
           </label>
         </div>
@@ -83,103 +105,141 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
 
   const form = $('#run-form', m.el);
   let count = v.playerCount;
-  // Squad rows keep what was typed while the player count changes. Row 0 is the run owner.
-  const statOf = (o) => ({ kills: o?.kills ?? '', points: o?.points ?? '', downs: o?.downs ?? '' });
+  // Squad rows keep what was typed while the player count or map changes. Row 0 is the run owner.
+  const statOf = (o) => ({
+    kills: o?.kills ?? '', points: o?.points ?? '', downs: o?.downs ?? '', character: o?.character ?? '',
+  });
   const squad = [
-    { ...(v.playerCount > 1 ? statOf(v.player) : statOf(null)) },
-    ...v.teammates.map((t) => ({ name: t.name, ...statOf(t) })),
+    v.playerCount > 1 ? statOf(v.player) : { ...statOf(null), character: v.player?.character ?? '' },
+    ...v.teammates.map((t) => ({ name: t.userId && t.username ? `${t.name} (@${t.username})` : t.name, ...statOf(t) })),
   ];
-  const ownerName = () => (form.userId
-    ? players.find((p) => p.id === Number(form.userId.value))?.displayName
-    : v.player?.name ?? state.me.displayName) ?? 'You';
+  const ownerId = () => (form.userId ? Number(form.userId.value) : v.player?.id ?? state.me.id);
+  const ownerName = () => players.find((p) => p.id === ownerId())?.displayName ?? v.player?.name ?? state.me.displayName;
+  const currentMap = () => state.mapById(form.mapId.value);
+  const pointsWord = () => (currentMap()?.rankBy === 'points' ? 'Score' : 'Points');
 
-  const pointsWord = () => (state.mapById(form.mapId.value)?.rankBy === 'points' ? 'Score' : 'Points');
-  const syncMap = () => {
-    const map = state.mapById(form.mapId.value);
-    const pts = map?.rankBy === 'points';
-    $('#round-label', form).textContent = pts ? 'Round (optional)' : 'Round';
-    $('#points-label', form).textContent = count > 1 ? `Team ${pointsWord().toLowerCase()}` : pointsWord();
-    $('#ee-row', form).hidden = !map?.easterEgg;
-    $('#ee-name', form).textContent = map?.easterEgg ?? '';
-  };
   const readSquad = () => {
     $$('[data-row]', form).forEach((row) => {
       const entry = (squad[Number(row.dataset.row)] ??= {});
-      $$('input', row).forEach((inp) => { entry[inp.dataset.stat ?? 'name'] = inp.value; });
+      $$('input, select', row).forEach((inp) => { entry[inp.dataset.stat ?? 'name'] = inp.value; });
     });
   };
-  const statInputs = (entry, who) => html`${['kills', 'points', 'downs'].map((k) => html`
+  const characterSelect = (entry, who) => {
+    const chars = currentMap()?.characters ?? [];
+    if (!chars.length) return '';
+    return html`<select class="char-select" data-stat="character" aria-label="${who} character">
+      <option value="">Character…</option>
+      ${chars.map((c) => html`<option ${c === entry?.character ? 'selected' : ''}>${c}</option>`)}
+    </select>`;
+  };
+  const statInputs = (entry, who) => html`${STATS.map((k) => html`
     <input type="text" inputmode="numeric" data-stat="${k}" value="${entry?.[k] ?? ''}"
       placeholder="${k[0].toUpperCase() + k.slice(1)}" aria-label="${who} ${k}">`)}`;
-  const syncCount = () => {
+  const linkState = (row) => {
+    const input = $('[data-mate]', row);
+    const out = $('.link-state', row);
+    if (!input || !out) return;
+    const r = resolveMate(input.value, players, ownerId());
+    out.textContent = r ? r.error ?? r.label : '';
+    out.className = `link-state${r?.userId ? ' linked' : ''}${r?.error ? ' warn' : ''}`;
+  };
+
+  const renderSquad = () => {
     $$('#pc-seg button', form).forEach((b) => b.classList.toggle('on', Number(b.dataset.n) === count));
-    readSquad();
     const coop = count > 1;
+    const hasChars = (currentMap()?.characters ?? []).length > 0;
     $('#kills-label', form).textContent = coop ? 'Team kills' : 'Kills';
     $('#downs-label', form).textContent = coop ? 'Team downs' : 'Downs';
     $('#points-label', form).textContent = coop ? `Team ${pointsWord().toLowerCase()}` : pointsWord();
     $$('[data-total]', form).forEach((inp) => { inp.placeholder = coop ? 'Blank = add up squad' : inp.dataset.total; });
-    $('#mates', form).innerHTML = coop ? String(html`
+    const cls = `squad-row${hasChars ? ' with-char' : ''}`;
+    if (!coop) {
+      $('#mates', form).innerHTML = hasChars ? String(html`
+        <div class="squad-grid"><div class="${cls}" data-row="0" style="grid-template-columns:minmax(130px,1fr) minmax(160px,1.4fr)">
+          <div class="squad-who">${ownerName()} <span class="dim">played as</span></div>${characterSelect(squad[0], ownerName())}
+        </div></div>`) : '';
+      return;
+    }
+    $('#mates', form).innerHTML = String(html`
       <div class="squad-grid">
-        <div class="squad-head"><span>Squad</span><span>Kills</span><span>Points</span><span>Downs</span></div>
-        <div class="squad-row" data-row="0">
-          <div class="squad-who">${ownerName()} <span class="dim">(owner)</span></div>${statInputs(squad[0], ownerName())}
+        <div class="squad-head${hasChars ? ' with-char' : ''}"><span>Squad</span>${hasChars ? html`<span>Character</span>` : ''}<span>Kills</span><span>Points</span><span>Downs</span></div>
+        <div class="${cls}" data-row="0">
+          <div class="squad-who">${ownerName()} <span class="dim">(owner)</span></div>${characterSelect(squad[0], ownerName())}${statInputs(squad[0], ownerName())}
         </div>
-        ${Array.from({ length: count - 1 }, (_, i) => html`<div class="squad-row" data-row="${i + 1}">
-          <input type="text" list="player-names" data-mate placeholder="Teammate ${i + 1}" value="${squad[i + 1]?.name ?? ''}" maxlength="32" aria-label="Teammate ${i + 1} name">
-          ${statInputs(squad[i + 1], `Teammate ${i + 1}`)}
+        ${Array.from({ length: count - 1 }, (_, i) => html`<div class="${cls}" data-row="${i + 1}">
+          <div class="mate-cell">
+            <input type="text" list="player-names" data-mate placeholder="Teammate ${i + 1}" value="${squad[i + 1]?.name ?? ''}" maxlength="60" aria-label="Teammate ${i + 1} name">
+            <span class="link-state"></span>
+          </div>
+          ${characterSelect(squad[i + 1], `Teammate ${i + 1}`)}${statInputs(squad[i + 1], `Teammate ${i + 1}`)}
         </div>`)}
-        <small class="dim">Each member's kills, points and downs are optional. Names that match a registered survivor link the run to their profile too.</small>
-      </div>`) : '';
+        <small class="dim">Pick teammates from the list to link the run to their profile, or type any name for a guest. Character, kills, points and downs are all optional.</small>
+      </div>`);
+    $$('[data-row]', form).forEach(linkState);
   };
+  const syncMap = () => {
+    const map = currentMap();
+    $('#round-label', form).textContent = map?.rankBy === 'points' ? 'Round (optional)' : 'Round';
+    $('#ee-row', form).hidden = !map?.easterEgg;
+    $('#ee-name', form).textContent = map?.easterEgg ?? '';
+    readSquad();
+    renderSquad();
+  };
+
   form.mapId.addEventListener('change', syncMap);
   form.userId?.addEventListener('change', () => {
-    const who = $('[data-row="0"] .squad-who', form);
-    if (who) who.firstChild.textContent = `${ownerName()} `;
+    readSquad();
+    renderSquad();
   });
   $('#pc-seg', form).addEventListener('click', (e) => {
     if (!e.target.dataset.n) return;
+    readSquad();
     count = Number(e.target.dataset.n);
-    syncCount();
+    renderSquad();
+  });
+  $('#mates', form).addEventListener('input', (e) => {
+    if (e.target.matches('[data-mate]')) linkState(e.target.closest('[data-row]'));
   });
   syncMap();
-  syncCount();
 
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const err = $('#run-error', form);
     err.textContent = '';
-    const mapIdValue = editing ? v.mapId : form.mapId.value;
+    const mapIdValue = form.mapId.value;
     if (!mapIdValue) {
       err.textContent = 'Pick a map.';
       return;
     }
-    const ownerId = form.userId ? Number(form.userId.value) : v.player?.id ?? state.me.id;
     readSquad();
-    const stats = (entry) => Object.fromEntries(['kills', 'points', 'downs']
+    const stats = (entry) => Object.fromEntries([...STATS, 'character']
       .map((k) => [k, String(entry?.[k] ?? '').trim()]).filter(([, val]) => val !== ''));
-    const teammates = squad.slice(1, count).filter((t) => t?.name?.trim()).map((t) => {
-      const name = t.name.trim();
-      const match = players.find((p) => p.displayName.toLowerCase() === name.toLowerCase() && p.id !== ownerId);
-      return { ...(match ? { userId: match.id } : { name }), ...stats(t) };
-    });
+    const teammates = [];
+    for (const t of squad.slice(1, count)) {
+      const r = resolveMate(t?.name ?? '', players, ownerId());
+      if (!r) continue;
+      if (r.error) {
+        err.textContent = r.error;
+        return;
+      }
+      teammates.push({ ...(r.userId ? { userId: r.userId } : { name: r.name }), ...stats(t) });
+    }
 
     const fd = new FormData();
     fd.set('mapId', mapIdValue);
     fd.set('playerCount', String(count));
     fd.set('teammates', JSON.stringify(teammates));
-    if (count > 1) fd.set('playerStats', JSON.stringify(stats(squad[0])));
+    fd.set('playerStats', JSON.stringify(count > 1 ? stats(squad[0]) : { character: squad[0]?.character ?? '' }));
     for (const k of ['round', 'points', 'kills', 'downs', 'time', 'platform', 'achievedOn', 'proofUrl', 'notes']) {
       fd.set(k, form[k].value);
     }
     fd.set('easterEgg', form.easterEgg.checked ? 'true' : 'false');
     if (form.userId) fd.set('userId', form.userId.value);
-    if (form.proofImage.files[0]) fd.set('proofImage', form.proofImage.files[0]);
-    if (form.removeProofImage?.checked) fd.set('removeProofImage', 'true');
-
     const btn = form.querySelector('button[type=submit]');
     btn.disabled = true;
     try {
+      if (form.proofImage.files[0]) fd.set('proofImage', await prepareImage(form.proofImage.files[0]));
+      if (form.removeProofImage?.checked) fd.set('removeProofImage', 'true');
       if (editing) await api.put(`/scores/${v.id}`, fd);
       else await api.post('/scores', fd);
       m.close();

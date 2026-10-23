@@ -154,6 +154,25 @@ export const MAPS = [
   },
 ];
 
+// Playable characters per map, for the optional "who did you play as" pick on each squad member.
+// Nuketown Zombies (unnamed CIA/CDC soldiers) and Dead Ops Arcade have no named characters.
+const ULTIMIS = ['Dempsey', 'Nikolai', 'Takeo', 'Richtofen'];
+const CREWS = {
+  ultimis: ULTIMIS,
+  primis: ULTIMIS,
+  five: ['JFK', 'Nixon', 'McNamara', 'Castro'],
+  romero: ['Sarah Michelle Gellar', 'Robert Englund', 'Danny Trejo', 'Michael Rooker'],
+  victis: ['Stuhlinger', 'Misty', 'Marlton', 'Russman'],
+  mob: ['Weasel', 'Finn', 'Sal', 'Billy'],
+};
+const MAP_CREW = {
+  'kino-der-toten': 'ultimis', five: 'five', ascension: 'ultimis', 'call-of-the-dead': 'romero',
+  'shangri-la': 'ultimis', moon: 'ultimis', 'nacht-der-untoten': 'ultimis', verruckt: 'ultimis',
+  'shi-no-numa': 'ultimis', 'der-riese': 'ultimis', tranzit: 'victis', 'bus-depot': 'victis', town: 'victis',
+  farm: 'victis', 'die-rise': 'victis', 'mob-of-the-dead': 'mob', buried: 'victis', origins: 'primis',
+};
+for (const map of MAPS) map.characters = CREWS[MAP_CREW[map.id]] ?? [];
+
 export const MAP_BY_ID = new Map(MAPS.map((m) => [m.id, m]));
 
 export const PLATFORMS = ['PC', 'PS3', 'Xbox 360', 'Wii / Wii U', 'Xbox One / Series (BC)', 'Other'];

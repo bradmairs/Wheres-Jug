@@ -18,20 +18,40 @@ export function flags(s) {
     ${s.easterEgg ? html`<span class="badge badge-ok" title="Main Easter egg completed">🥚 EE</span>` : ''}
     ${s.verified ? html`<span class="badge badge-ok" title="Verified by an admin">✓</span>` : ''}
     ${s.proofUrl || s.proofImage ? html`<span class="badge" title="Has proof">📹</span>` : ''}
+    ${s.commentCount ? html`<span class="badge" title="${s.commentCount} comment${s.commentCount === 1 ? '' : 's'}">💬 ${s.commentCount}</span>` : ''}
+    ${!s.verified && s.verifyRequested ? html`<span class="badge badge-admin" title="Verification requested">⏳</span>` : ''}
   </div>`;
 }
 
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export function periodLabel(p) {
+  let m = /^(\d{4})-(\d{2})$/.exec(p);
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, 1).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+  m = /^(\d{4})-Q([1-4])$/.exec(p);
+  if (m) return `Season ${m[2]} ${m[1]} (${MONTHS[m[2] * 3 - 3]}–${MONTHS[m[2] * 3 - 1]})`;
+  return 'All time';
+}
+const seasonOf = (month) => `${month.slice(0, 4)}-Q${Math.floor((Number(month.slice(5, 7)) - 1) / 3) + 1}`;
+
+const PAGE = 50;
+
 export async function mapView(root, [id], query, stale) {
   await state.loadMaps();
-  const tab = query.get('mode') === 'coop' ? 'coop' : 'solo';
+  let mode = query.get('mode') === 'coop' ? 'coop' : 'solo';
+  let period = query.get('period') ?? 'all';
   let size = 'all';
   let platform = '';
   let best = true;
+  let rows = [];
+  let total = 0;
 
-  let data = await api.get(`/maps/${id}`);
+  const data = await api.get(`/maps/${id}`);
   if (stale()) return;
-  const { map } = data;
+  const { map, periods } = data;
   const points = map.rankBy === 'points';
+  // Past months and seasons with runs, plus the current ones even when empty.
+  const months = [...new Set([periods.month, ...periods.months])];
+  const seasons = [...new Set([periods.season, ...periods.months.map(seasonOf)])].sort().reverse();
 
   root.innerHTML = String(html`
     <section class="hero" style="--hero-img:url('${map.image}');min-height:360px">
@@ -58,8 +78,13 @@ export async function mapView(root, [id], query, stale) {
       <div class="seg" id="mode-seg">
         <button data-mode="solo">Solo</button><button data-mode="coop">Co-op</button>
       </div>
+      <select id="period" class="period-select" aria-label="Period">
+        <option value="all">All time</option>
+        <optgroup label="Months">${months.map((p) => html`<option value="${p}">${p === periods.month ? `This month (${periodLabel(p)})` : periodLabel(p)}</option>`)}</optgroup>
+        <optgroup label="Seasons">${seasons.map((p) => html`<option value="${p}">${p === periods.season ? `This season — ${periodLabel(p)}` : periodLabel(p)}</option>`)}</optgroup>
+      </select>
       <div class="chips" id="size-chips"></div>
-      <select id="platform" style="width:auto">
+      <select id="platform" style="width:auto" aria-label="Platform">
         <option value="">All platforms</option>
         ${state.config.platforms.map((p) => html`<option>${p}</option>`)}
       </select>
@@ -70,74 +95,104 @@ export async function mapView(root, [id], query, stale) {
     </div>
     <div id="board"></div>
   `);
+  $('#period', root).value = [...months, ...seasons].includes(period) ? period : 'all';
+  period = $('#period', root).value;
 
-  let mode = tab;
+  const rowHtml = (s) => html`<tr data-id="${s.id}" data-activate tabindex="0" aria-label="Rank ${s.rank}: open run details">
+    <td><span class="rank ${s.rank <= 3 ? `rank-${s.rank}` : ''}">${s.rank}</span></td>
+    <td>${squadCell(s)}</td>
+    <td>${points ? html`<span class="round">${fmtNum(s.points)}</span>` : roundMark(s.round)}</td>
+    <td class="num">${points ? (s.round ?? '—') : fmtNum(s.points)}</td>
+    <td class="num">${fmtNum(s.kills)}</td>
+    <td class="num">${s.downs ?? '—'}</td>
+    <td class="num">${fmtTime(s.timeSeconds)}</td>
+    ${mode === 'coop' ? html`<td class="num">${s.playerCount}P</td>` : ''}
+    <td class="muted">${s.platform ?? '—'}</td>
+    <td class="muted num">${fmtDate(s.achievedOn ?? s.createdAt)}</td>
+    <td>${flags(s)}</td>
+  </tr>`;
+
   const draw = () => {
     $$('#mode-seg button', root).forEach((b) => b.classList.toggle('on', b.dataset.mode === mode));
     $('#size-chips', root).innerHTML = mode === 'coop'
       ? String(html`${['all', '2', '3', '4'].map((n) => html`<button class="chip ${size === n ? 'on' : ''}" data-size="${n}">${n === 'all' ? 'Any size' : `${n} players`}</button>`)}`)
       : '';
-    const rows = data[mode]
-      .filter((s) => mode === 'solo' || size === 'all' || s.playerCount === Number(size))
-      .filter((s) => !platform || s.platform === platform);
     const board = $('#board', root);
     if (!rows.length) {
+      const when = period === 'all' ? '' : ` in ${periodLabel(period).replace(/ \(.*\)$/, '')}`;
       board.innerHTML = String(empty(mode === 'solo' ? '🧍' : '👥',
-        `No ${mode === 'solo' ? 'solo' : 'co-op'} runs yet${platform ? ` on ${platform}` : ''}. The record is wide open.`));
+        `No ${mode === 'solo' ? 'solo' : 'co-op'} runs${when}${platform ? ` on ${platform}` : ''} yet. The record is wide open.`));
       return;
     }
-    // Re-number after filtering so rank 1 is always the top visible row.
     board.innerHTML = String(html`<div class="table-wrap"><table class="board">
+      <caption class="sr-only">${map.name} ${mode === 'solo' ? 'solo' : 'co-op'} leaderboard, ${periodLabel(period)}</caption>
       <thead><tr>
         <th>#</th><th>${mode === 'solo' ? 'Survivor' : 'Squad'}</th>
         <th>${points ? 'Score' : 'Round'}</th>${points ? html`<th>Round</th>` : html`<th>Points</th>`}
         <th>Kills</th><th>Downs</th><th>Game time</th>${mode === 'coop' ? html`<th>Size</th>` : ''}<th>Platform</th><th>Date</th><th></th>
       </tr></thead>
-      <tbody>${rows.map((s, i) => html`<tr data-id="${s.id}">
-        <td><span class="rank ${i < 3 ? `rank-${i + 1}` : ''}">${i + 1}</span></td>
-        <td>${squadCell(s)}</td>
-        <td>${points ? html`<span class="round">${fmtNum(s.points)}</span>` : roundMark(s.round)}</td>
-        <td class="num">${points ? (s.round ?? '—') : fmtNum(s.points)}</td>
-        <td class="num">${fmtNum(s.kills)}</td>
-        <td class="num">${s.downs ?? '—'}</td>
-        <td class="num">${fmtTime(s.timeSeconds)}</td>
-        ${mode === 'coop' ? html`<td class="num">${s.playerCount}P</td>` : ''}
-        <td class="muted">${s.platform ?? '—'}</td>
-        <td class="muted num">${fmtDate(s.achievedOn ?? s.createdAt)}</td>
-        <td>${flags(s)}</td>
-      </tr>`)}</tbody>
-    </table></div>`);
+      <tbody>${rows.map(rowHtml)}</tbody>
+    </table></div>
+    ${rows.length < total ? html`<div class="load-more"><button class="btn" id="more">Show more (${rows.length} of ${total})</button></div>` : ''}`);
   };
 
-  const reload = async () => {
-    data = await api.get(`/maps/${id}?best=${best ? 1 : 0}`);
+  // Each change of filter fetches page one again; "Show more" appends the next page.
+  let requestId = 0;
+  const load = async (append = false) => {
+    const mine = ++requestId;
+    const params = new URLSearchParams({
+      mode, period, best: best ? '1' : '0', offset: String(append ? rows.length : 0), limit: String(PAGE),
+    });
+    if (mode === 'coop' && size !== 'all') params.set('size', size);
+    if (platform) params.set('platform', platform);
+    const res = await api.get(`/maps/${id}/board?${params}`);
+    // Ignore answers to superseded filters, or arriving after the user left the page.
+    if (mine !== requestId || stale()) return;
+    rows = append ? [...rows, ...res.rows] : res.rows;
+    total = res.total;
     draw();
+  };
+  const syncUrl = () => {
+    const q = new URLSearchParams();
+    if (mode === 'coop') q.set('mode', 'coop');
+    if (period !== 'all') q.set('period', period);
+    history.replaceState(null, '', `#/maps/${id}${q.size ? `?${q}` : ''}`);
   };
 
   $('#mode-seg', root).addEventListener('click', (e) => {
     if (!e.target.dataset.mode) return;
     mode = e.target.dataset.mode;
-    history.replaceState(null, '', `#/maps/${id}${mode === 'coop' ? '?mode=coop' : ''}`);
-    draw();
+    syncUrl();
+    load();
+  });
+  $('#period', root).addEventListener('change', (e) => {
+    period = e.target.value;
+    syncUrl();
+    load();
   });
   $('#size-chips', root).addEventListener('click', (e) => {
     if (!e.target.dataset.size) return;
     size = e.target.dataset.size;
-    draw();
+    load();
   });
   $('#platform', root).addEventListener('change', (e) => {
     platform = e.target.value;
-    draw();
+    load();
   });
   $('#best', root).addEventListener('change', (e) => {
     best = e.target.checked;
-    reload();
+    load();
   });
   $('#board', root).addEventListener('click', (e) => {
+    if (e.target.id === 'more') {
+      e.target.disabled = true;
+      load(true);
+      return;
+    }
     if (e.target.closest('a')) return;
     const row = e.target.closest('tr[data-id]');
-    if (row) openRunDetail(data[mode].find((s) => s.id === Number(row.dataset.id)));
+    if (row) openRunDetail(rows.find((s) => s.id === Number(row.dataset.id)));
   });
   $('#log-here', root)?.addEventListener('click', () => openRunForm({ mapId: map.id, playerCount: mode === 'coop' ? 2 : 1 }));
-  draw();
+  await load();
 }

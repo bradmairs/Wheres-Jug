@@ -97,12 +97,16 @@ test('logs solo and co-op runs and ranks them', async () => {
   assert.deepEqual(coop.body.score.teammates.map((t) => t.name), ['Nikolai', 'Takeo']);
   assert.equal(coop.body.score.easterEgg, true);
 
-  const board = (await anon('GET', '/api/maps/moon')).body;
+  const board = {
+    solo: (await anon('GET', '/api/maps/moon/board?mode=solo')).body.rows,
+    coop: (await anon('GET', '/api/maps/moon/board?mode=coop')).body.rows,
+  };
   // Best-per-player: alice's 25 is hidden; tie at 31 broken by faster time.
   assert.deepEqual(board.solo.map((s) => [s.player.name, s.round]), [['Richtofen', 31], ['Dempsey', 31]]);
   assert.equal(board.coop[0].round, 40);
-  const all = (await anon('GET', '/api/maps/moon?best=0')).body;
-  assert.equal(all.solo.length, 3);
+  const all = (await anon('GET', '/api/maps/moon/board?mode=solo&best=0')).body;
+  assert.equal(all.rows.length, 3);
+  assert.equal(all.total, 3);
 
   // Co-op run shows up on the teammate's profile, with a record.
   const bob = (await anon('GET', `/api/players/${bobId}`)).body;
@@ -167,7 +171,7 @@ test('rejects invalid runs', async () => {
 test('dead ops arcade ranks by points', async () => {
   await alice('POST', '/api/scores', { mapId: 'dead-ops-arcade', playerCount: 1, points: '1,200,000' });
   await admin('POST', '/api/scores', { mapId: 'dead-ops-arcade', playerCount: 1, points: 900000 });
-  const { solo } = (await anon('GET', '/api/maps/dead-ops-arcade')).body;
+  const solo = (await anon('GET', '/api/maps/dead-ops-arcade/board')).body.rows;
   assert.deepEqual(solo.map((s) => s.points), [1200000, 900000]);
 });
 
@@ -226,7 +230,7 @@ test('disabling a login ends its sessions; last admin is protected', async () =>
 
 test('deleting a user keeps co-op runs readable for teammates', async () => {
   assert.equal((await admin('DELETE', `/api/admin/users/${bobId}`)).status, 200);
-  const { coop } = (await anon('GET', '/api/maps/moon')).body;
+  const coop = (await anon('GET', '/api/maps/moon/board?mode=coop')).body.rows;
   assert.deepEqual(coop[0].teammates.map(({ userId, name }) => ({ userId, name })),
     [{ userId: null, name: 'Nikolai' }, { userId: null, name: 'Takeo' }]);
 });
