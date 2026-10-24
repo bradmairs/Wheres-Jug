@@ -23,3 +23,12 @@ Read [README.md](README.md) first. Where's Jug? follows the same versioning as t
 - Schema changes are additive migrations in `server/db.js` (`ADD COLUMN`, `CREATE TABLE IF NOT EXISTS`), and backup restore copies only shared columns, so older backups still restore.
 - Fonts are bundled in `public/fonts` (from @fontsource, licenses alongside). Don't add requests to external hosts.
 - The progress chart colours (`.chart-wrap` in `style.css`) were checked with the dataviz palette validator against the panel surface. Re-check them if you change them.
+
+## Siris: record what you build (Brad's standing instruction)
+
+Siris is Brad's second brain, the private repo `bradmairs/Siris-Second-Brain`, and his manual for rebuilding everything. When a session in this repo builds, changes, deploys or retires a feature, record it in Siris before finishing, without being asked:
+
+- Follow `plugins/siris-brain/skills/learn/SKILL.md` in that repo. In a cloud session, attach it first (owner `bradmairs`, repo `Siris-Second-Brain`, push access). Always write through its engine (`tools/brain.py learn`), never by editing notes directly, then commit and push.
+- Add to this app's note, **"Wheres-Jug"**, so it gets a dated update instead of a duplicate.
+- Capture what changed and why, the version, how to deploy or update it, the settings that matter (names only), and lessons learned. Never write secrets.
+- End your reply with one line, e.g. `🧠 Siris learned: [[Wheres-Jug]] (updated)`.
