@@ -46,7 +46,8 @@ function cleanNumber(v, max) {
 export function cleanReading(raw) {
   let data = raw;
   if (typeof raw === 'string') {
-    const text = raw.trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, '');
+    // Thinking that leaks into the reply (older Ollama, or a model ignoring think: false) is dropped.
+    const text = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim().replace(/^```(?:json)?\s*/i, '').replace(/```$/, '');
     try {
       data = JSON.parse(text);
     } catch {
@@ -69,25 +70,32 @@ export function cleanReading(raw) {
 }
 
 export async function askOllama({ url, model, image }) {
-  let res;
-  try {
-    res = await fetch(`${url.replace(/\/+$/, '')}/api/chat`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        stream: false,
-        format: SCHEMA,
-        options: { temperature: 0 },
-        messages: [{ role: 'user', content: PROMPT, images: [image.toString('base64')] }],
-      }),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-  } catch (err) {
-    const why = err.name === 'TimeoutError' ? 'it took longer than 3 minutes to answer' : "it couldn't be reached";
-    throw Object.assign(new Error(`Couldn't read the screenshot: the Ollama server at ${url} ${why}.`), { status: 502, expose: true });
-  }
-  const body = await res.json().catch(() => ({}));
+  const deadline = AbortSignal.timeout(TIMEOUT_MS);
+  const chat = async (think) => {
+    try {
+      const res = await fetch(`${url.replace(/\/+$/, '')}/api/chat`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          // Reading a scoreboard needs no reasoning: thinking models (qwen3.5, …) answer far faster with it off.
+          ...(think === false ? { think: false } : {}),
+          format: SCHEMA,
+          options: { temperature: 0 },
+          messages: [{ role: 'user', content: PROMPT, images: [image.toString('base64')] }],
+        }),
+        signal: deadline,
+      });
+      return { res, body: await res.json().catch(() => ({})) };
+    } catch (err) {
+      const why = err.name === 'TimeoutError' ? 'it took longer than 3 minutes to answer' : "it couldn't be reached";
+      throw Object.assign(new Error(`Couldn't read the screenshot: the Ollama server at ${url} ${why}.`), { status: 502, expose: true });
+    }
+  };
+  let { res, body } = await chat(false);
+  // An Ollama that doesn't accept the think setting gets the request again without it.
+  if (res.status === 400 && /think/i.test(body.error ?? '')) ({ res, body } = await chat(undefined));
   if (!res.ok) {
     const missing = res.status === 404 || /not found/i.test(body.error ?? '');
     throw Object.assign(new Error(missing

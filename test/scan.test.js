@@ -14,6 +14,8 @@ let ollama;
 let ollamaUrl;
 let reply;
 let lastChat;
+let chats = 0;
+let rejectThink = false;
 const SCOREBOARD = {
   found: true,
   round: 22,
@@ -36,6 +38,11 @@ before(async () => {
       if (req.url === '/api/tags') return res.end(JSON.stringify({ models: [{ name: 'qwen2.5vl:7b' }] }));
       if (req.url === '/api/chat') {
         lastChat = JSON.parse(body);
+        chats += 1;
+        if (rejectThink && 'think' in lastChat) {
+          res.statusCode = 400;
+          return res.end(JSON.stringify({ error: 'invalid think value' }));
+        }
         if (lastChat.model !== 'qwen2.5vl:7b') {
           res.statusCode = 404;
           return res.end(JSON.stringify({ error: `model "${lastChat.model}" not found, try pulling it first` }));
@@ -103,6 +110,7 @@ test('model replies are cleaned before use', () => {
   const r = cleanReading('```json\n{"found":true,"round":22,"players":[{"name":" X ","points":"1,200","kills":-1,"downs":2,"revives":0,"headshots":9}]}\n```');
   assert.deepEqual(r, { found: true, round: 22, players: [{ name: 'X', points: 1200, kills: null, downs: 2, revives: 0, headshots: 9 }] });
   assert.equal(cleanReading('not json'), null);
+  assert.equal(cleanReading('<think>the round looks like 22…</think>\n{"found":true,"round":22,"players":[]}').round, 22);
   assert.equal(cleanReading({ found: false, round: -1, players: [] }).found, false);
   assert.equal(cleanReading({ found: true, round: 9, players: Array(6).fill({ name: 'p', points: 1 }) }).players.length, 4);
 });
@@ -164,11 +172,24 @@ test('a game-over screenshot is read and matched to survivors', async () => {
   assert.equal(lastChat.messages[0].images[0], PNG.toString('base64'));
   assert.equal(lastChat.format.type, 'object');
   assert.equal(lastChat.options.temperature, 0);
+  assert.equal(lastChat.think, false, 'thinking is turned off');
   assert.equal(lastChat.stream, false);
 
   // An unknown name comes back unmatched (a guest).
   reply = { ...SCOREBOARD, players: [{ name: 'RandomGuy', points: 5, kills: 1, downs: 0, revives: 0, headshots: 0 }] };
   assert.equal((await justin('POST', '/api/scan', shot())).body.players[0].match, null);
+});
+
+test('an Ollama that rejects the think setting is asked again without it', async () => {
+  reply = SCOREBOARD;
+  rejectThink = true;
+  const before = chats;
+  const res = await admin('POST', '/api/scan', shot());
+  rejectThink = false;
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.round, 22);
+  assert.equal(chats - before, 2);
+  assert.equal('think' in lastChat, false);
 });
 
 test('bad replies and failures give clear errors', async () => {
