@@ -50,11 +50,12 @@ async function usersTab(body) {
       <div class="row"><button class="btn" id="new-invite">🎟️ Invite link</button><button class="btn btn-red" id="new-user">＋ New login</button></div>
     </div>
     <div class="table-wrap"><table class="board">
-      <thead><tr><th>Survivor</th><th>Username</th><th>Role</th><th>Status</th><th>Runs</th><th>Last login</th><th></th></tr></thead>
+      <thead><tr><th>Survivor</th><th>Username</th><th>PSN</th><th>Role</th><th>Status</th><th>Runs</th><th>Last login</th><th></th></tr></thead>
       <tbody>${users.map((u) => html`<tr data-id="${u.id}">
         <td><span class="player-link">${perkBadge(u.perk, 30)}<span class="player-name">${u.displayName}</span></span>
           ${u.id === state.me.id ? html` <span class="badge">You</span>` : ''}</td>
         <td class="muted">@${u.username}</td>
+        <td class="muted">${u.psnUsername ?? '—'}</td>
         <td>${u.role === 'admin' ? html`<span class="badge badge-admin">Admin</span>` : html`<span class="badge">Player</span>`}</td>
         <td>${u.disabled ? html`<span class="badge badge-off">Disabled</span>` : html`<span class="badge badge-ok">Active</span>`}</td>
         <td class="num">${u.runs}</td>
@@ -86,6 +87,8 @@ function userForm(user, done) {
         <div class="form-grid">
           <label class="field"><span>Username</span><input type="text" name="username" required value="${user?.username ?? ''}" autocomplete="off"></label>
           <label class="field"><span>Display name</span><input type="text" name="displayName" maxlength="32" value="${user?.displayName ?? ''}" placeholder="Shown on leaderboards"></label>
+          <label class="field"><span>PSN username</span><input type="text" name="psnUsername" maxlength="16" value="${user?.psnUsername ?? ''}"
+            placeholder="Optional" pattern="[A-Za-z][A-Za-z0-9_\\-]{2,15}" title="3–16 letters, numbers, dashes or underscores, starting with a letter" autocomplete="off" spellcheck="false"></label>
           <label class="field"><span>${editing ? 'Reset password' : 'Password'}</span>
             <input type="text" name="password" ${editing ? '' : 'required'} autocomplete="off" placeholder="${editing ? 'Leave blank to keep current' : 'At least 6 characters'}">
             <small>Share it with them privately — they can change it under Account.</small></label>
@@ -114,6 +117,7 @@ function userForm(user, done) {
       displayName: f.displayName.value.trim() || f.username.value.trim(),
       role: f.role.value,
       perk,
+      psnUsername: f.psnUsername.value.trim(),
     };
     if (f.password.value) payload.password = f.password.value;
     if (f.disabled) payload.disabled = f.disabled.checked;
@@ -387,9 +391,24 @@ const REASON = { auto: 'Automatic', manual: 'Manual', 'pre-restore': 'Before a r
 
 async function settingsTab(body) {
   const c = state.config;
-  const { backups } = await api.get('/admin/backups');
+  const [{ backups }, ai] = await Promise.all([api.get('/admin/backups'), api.get('/admin/settings')]);
   body.innerHTML = String(html`
     <div class="grid grid-2">
+      <form class="panel form" id="scan-form" style="grid-column:1/-1">
+        <h3 class="panel-title">📷 Read game-over screenshots (Ollama)</h3>
+        <p class="muted" style="margin:0">When logging a run, survivors can upload a photo of the game-over scoreboard. A vision model
+          running in your own <strong>Ollama</strong> server reads the round and each player's points, kills and downs, and
+          players are matched by their PSN username. The photo goes only to this Ollama server.</p>
+        <label class="check"><input type="checkbox" name="scanEnabled" ${ai.scanEnabled ? 'checked' : ''}> Turn on “Fill from screenshot”</label>
+        <div class="form-grid">
+          <label class="field"><span>Ollama address</span><input type="url" name="ollamaUrl" value="${ai.ollamaUrl}" placeholder="http://ollama:11434">
+            <small>With the bundled Docker service: http://ollama:11434. On this computer: http://host.docker.internal:11434.</small></label>
+          <label class="field"><span>Vision model</span><input type="text" name="ollamaModel" value="${ai.ollamaModel}" placeholder="qwen2.5vl:7b">
+            <small>Any Ollama model that reads images, e.g. qwen2.5vl:7b, gemma3:12b or llama3.2-vision.</small></label>
+        </div>
+        <div class="row"><button class="btn btn-red">Save</button><button type="button" class="btn" id="scan-test">Test connection</button>
+          <span class="muted" id="scan-result" role="status"></span></div>
+      </form>
       <form class="panel form" id="settings-form">
         <h3 class="panel-title">Site</h3>
         <label class="field"><span>Site name</span><input type="text" name="siteName" maxlength="40" value="${c.siteName}"></label>
@@ -418,6 +437,33 @@ async function settingsTab(body) {
           </tr>`)}</tbody></table></div>` : html`<p class="dim">No backups yet — the first automatic one runs shortly after the server starts.</p>`}
       </div>
     </div>`);
+
+  const scanForm = $('#scan-form', body);
+  $('#scan-test', body).addEventListener('click', async (e) => {
+    const out = $('#scan-result', body);
+    e.target.disabled = true;
+    out.textContent = 'Checking…';
+    try {
+      const r = await api.post('/admin/scan/test', { url: scanForm.ollamaUrl.value.trim(), model: scanForm.ollamaModel.value.trim() });
+      out.textContent = `${r.ok ? '✓' : '⚠'} ${r.message}`;
+    } catch (err) {
+      out.textContent = `⚠ ${err.message}`;
+    } finally {
+      e.target.disabled = false;
+    }
+  });
+  scanForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api.put('/admin/settings', {
+        scanEnabled: scanForm.scanEnabled.checked, ollamaUrl: scanForm.ollamaUrl.value.trim(), ollamaModel: scanForm.ollamaModel.value.trim(),
+      });
+      state.config = await api.get('/config');
+      toast(state.config.scanEnabled ? 'Screenshot reading is on.' : 'Saved. Screenshot reading is off.');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
 
   $('#settings-form', body).addEventListener('submit', async (e) => {
     e.preventDefault();

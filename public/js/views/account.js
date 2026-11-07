@@ -26,6 +26,9 @@ export async function accountView(root) {
       <form class="panel form" id="profile-form">
         <h3 class="panel-title">Profile</h3>
         <label class="field"><span>Display name</span><input type="text" name="displayName" maxlength="32" value="${me.displayName}"></label>
+        <label class="field"><span>PSN username</span><input type="text" name="psnUsername" maxlength="16" value="${me.psnUsername ?? ''}"
+          placeholder="e.g. B-rad6491" pattern="[A-Za-z][A-Za-z0-9_\\-]{2,15}" title="3–16 letters, numbers, dashes or underscores, starting with a letter" autocomplete="off" spellcheck="false">
+          <small>Lets runs read from a game-over screenshot find you.</small></label>
         <div class="field"><span>Perk-a-Cola badge</span>${perkPicker(perk)}</div>
         <div class="row"><button class="btn btn-red">Save profile</button><a class="btn btn-ghost" href="#/players/${me.id}">View my profile</a></div>
       </form>
@@ -44,7 +47,7 @@ export async function accountView(root) {
   $('#profile-form', root).addEventListener('submit', async (e) => {
     e.preventDefault();
     try {
-      const { user } = await api.patch('/me', { displayName: e.target.displayName.value, perk });
+      const { user } = await api.patch('/me', { displayName: e.target.displayName.value, perk, psnUsername: e.target.psnUsername.value.trim() });
       state.me = user;
       toast('Profile saved.');
       render();

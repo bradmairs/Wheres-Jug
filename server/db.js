@@ -108,6 +108,12 @@ export function openDatabase(dataDir) {
       details    TEXT
     );
   `);
+  // v1.3: PSN usernames, used to match survivors to names read off game-over screenshots.
+  const userColumns = db.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
+  if (!userColumns.includes('psn_username')) db.exec('ALTER TABLE users ADD COLUMN psn_username TEXT');
+  db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS users_psn ON users (psn_username COLLATE NOCASE)
+    WHERE psn_username IS NOT NULL`);
+
   // v1.21: PS3 was replaced by PS5 in the platform list.
   db.exec("UPDATE scores SET platform = 'PS5' WHERE platform = 'PS3'");
   return db;

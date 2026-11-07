@@ -31,7 +31,7 @@ export async function playerView(root, [id], _query, stale) {
         <div>
           <div class="eyebrow">Survivor file</div>
           <h1 style="margin-bottom:4px">${p.displayName}</h1>
-          <div class="muted">@${p.username} ${p.role === 'admin' ? html`<span class="badge badge-admin">Admin</span>` : ''}
+          <div class="muted">@${p.username}${p.psnUsername ? html` · 🎮 ${p.psnUsername}` : ''} ${p.role === 'admin' ? html`<span class="badge badge-admin">Admin</span>` : ''}
             ${p.disabled ? html`<span class="badge badge-off">Disabled</span>` : ''}
             · joined ${fmtDate(p.createdAt)}${p.lastLogin ? ` · last seen ${timeAgo(p.lastLogin)}` : ''}</div>
           ${favMap ? html`<div class="muted type" style="margin-top:6px">Favourite map: ${favMap.name}</div>` : ''}

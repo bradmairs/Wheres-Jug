@@ -13,6 +13,32 @@ services:
       DATA_DIR: /app/data
       # Set to "true" if you put the app behind HTTPS (e.g. a reverse proxy).
       COOKIE_SECURE: "false"
+      # "Fill from screenshot" reads game-over photos with a vision model in Ollama.
+      # These are first-run defaults; change them any time in Admin → Settings.
+      OLLAMA_URL: ${OLLAMA_URL:-http://ollama:11434}
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-qwen2.5vl:7b}
+    extra_hosts:
+      # Lets the app reach an Ollama running directly on this computer at http://host.docker.internal:11434
+      - "host.docker.internal:host-gateway"
     volumes:
       # Bind mount: the database and uploaded images live in ./data next to this file.
       - ./data:/app/data
+
+  # Optional: Ollama for reading screenshots. Start it with `docker compose --profile ai up -d`,
+  # then download the model once: `docker compose exec ollama ollama pull qwen2.5vl:7b`.
+  ollama:
+    image: ollama/ollama:latest
+    container_name: wheres-jug-ollama
+    profiles: ["ai"]
+    restart: unless-stopped
+    volumes:
+      # Bind mount: downloaded models live in ./ollama next to this file.
+      - ./ollama:/root/.ollama
+    # For an NVIDIA GPU (with the NVIDIA Container Toolkit installed), uncomment:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
