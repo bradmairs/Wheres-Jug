@@ -78,7 +78,7 @@ on the same computer, set the address to `http://host.docker.internal:11434` ins
 (for example one with a GPU), use that machine's address.
 
 The model needs about 8 GB of memory. On a CPU, a read takes about a minute; with a GPU it takes a few seconds.
-`qwen2.5vl:3b` is lighter but less accurate. Any Ollama vision model works, such as `gemma3:12b` or `llama3.2-vision`.
+`qwen2.5vl:3b` is lighter but less accurate. Any Ollama vision model works, such as `gemma3:12b`, `llama3.2-vision` or a thinking model like `qwen3.5` (thinking is turned off for reads).
 Always check the numbers it fills in before submitting.
 
 ### Backups
