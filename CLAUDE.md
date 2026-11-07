@@ -22,6 +22,7 @@ Read [README.md](README.md) first. Where's Jug? follows the same versioning as t
 - Leaderboard ranking exists twice: `RANK_ORDER` (SQL) and `compareScores` (JS) in `server/app.js`. Change them together; `test/v12.test.js` checks they agree.
 - Schema changes are additive migrations in `server/db.js` (`ADD COLUMN`, `CREATE TABLE IF NOT EXISTS`), and backup restore copies only shared columns, so older backups still restore.
 - Fonts are bundled in `public/fonts` (from @fontsource, licenses alongside). Don't add requests to external hosts.
+- Screenshot reading lives in `server/scan.js` (Ollama call, JSON-schema reply, cleaning) and `server/psn.js` (fuzzy PSN matching). The model's reply is untrusted: it's cleaned to numbers and short names before use, and the form only pre-fills (the user always submits). Tests use a fake Ollama (`test/scan.test.js`), so CI never needs a model.
 - The progress chart colours (`.chart-wrap` in `style.css`) were checked with the dataviz palette validator against the panel surface. Re-check them if you change them.
 
 ## Siris: record what you build (Brad's standing instruction)

@@ -13,6 +13,8 @@ A dark, Zombies-themed high-score leaderboard for every **Call of Duty: Black Op
   recorded a game time break ties on the faster time first). Dead Ops Arcade is ranked by score.
 - **Detailed runs:** round, points, kills, downs, platform, date, teammates (each with optional kills, points and downs),
   Easter egg completion, a proof screenshot, and notes.
+- **Fill from a screenshot:** upload a photo of the game-over scoreboard and a vision model in your own Ollama server reads the
+  round and each player's points, kills and downs. Survivors are matched by their **PSN username** (set on the Account page).
 - **Linked teammates.** Co-op runs appear on every registered teammate's profile and count toward their records.
 - **Logins managed by an admin.** On first launch you create the admin account. The admin then creates logins, resets
   passwords, promotes or demotes admins, and disables or deletes accounts. Players can log and edit their own runs.
@@ -45,6 +47,8 @@ Open the site and create the admin account. Then go to **Admin → Survivors & l
 | `DATA_DIR`      | `./data` | Where the SQLite database and uploaded images are stored        |
 | `COOKIE_SECURE` | `false`  | Set `true` when serving over HTTPS so login cookies are Secure  |
 | `AUTO_BACKUPS`  | `true`   | Set `false` to turn off the daily automatic database backup     |
+| `OLLAMA_URL`    | (none)   | First-run default Ollama address for reading screenshots        |
+| `OLLAMA_MODEL`  | `qwen2.5vl:7b` | First-run default vision model                            |
 
 ### Docker Compose
 
@@ -55,6 +59,27 @@ docker compose up -d --build   # http://localhost:3000
 `docker-compose.yml` bind-mounts `./data` (inside the app directory) into the container. The database and every uploaded
 image live there, next to the code, so they survive rebuilds and are easy to back up. Change the left side of
 `"3000:3000"` to use a different port.
+
+### Reading screenshots with Ollama
+
+"Fill from a game-over screenshot" sends the photo to a vision model running in **your own** [Ollama](https://ollama.com)
+server. It goes nowhere else.
+
+**With Docker Compose**, the optional `ollama` service is included:
+
+```bash
+docker compose --profile ai up -d                          # starts the app and Ollama
+docker compose exec ollama ollama pull qwen2.5vl:7b        # one-time download of the model (~6 GB)
+```
+
+Models are stored in `./ollama`. In **Admin → Settings → Read game-over screenshots**, the address defaults to
+`http://ollama:11434`. Press **Test connection** to check that the model is ready. To use an Ollama that's already running
+on the same computer, set the address to `http://host.docker.internal:11434` instead. For an Ollama on another machine
+(for example one with a GPU), use that machine's address.
+
+The model needs about 8 GB of memory. On a CPU, a read takes about a minute; with a GPU it takes a few seconds.
+`qwen2.5vl:3b` is lighter but less accurate. Any Ollama vision model works, such as `gemma3:12b` or `llama3.2-vision`.
+Always check the numbers it fills in before submitting.
 
 ### Backups
 

@@ -14,6 +14,8 @@ import { computeAchievements, ACHIEVEMENTS } from './achievements.js';
 import { registerSocialRoutes, REACTIONS } from './social.js';
 import { registerInviteRoutes } from './invites.js';
 import { createBackups, registerBackupRoutes } from './backups.js';
+import { registerScanRoutes } from './scan.js';
+import { PSN_RE } from './psn.js';
 
 const ROOT_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
@@ -24,6 +26,10 @@ const DEFAULT_SETTINGS = {
   siteName: "Where's Jug?",
   motd: 'Welcome back, survivor. Grab Juggernog, hit the box, and go set a record.',
   publicView: 'true',
+  // Reading game-over screenshots with a vision model in Ollama (Admin → Settings).
+  ollamaUrl: process.env.OLLAMA_URL ?? '',
+  ollamaModel: process.env.OLLAMA_MODEL || 'qwen2.5vl:7b',
+  scanEnabled: process.env.OLLAMA_URL ? 'true' : 'false',
 };
 
 class HttpError extends Error {
@@ -73,6 +79,7 @@ export function createApp({ dataDir, secureCookies = false, autoBackups = false 
     perk: u.perk,
     role: u.role,
     disabled: !!u.disabled,
+    psnUsername: u.psn_username ?? null,
     createdAt: u.created_at,
   };
 
@@ -301,6 +308,22 @@ export function createApp({ dataDir, secureCookies = false, autoBackups = false 
     return s;
   }
   const validateDisplayName = (v, fallback) => str(v, 32, 'Display name') ?? fallback;
+  // PSN online IDs: 3–16 letters, digits, dashes or underscores, starting with a letter. Unique per survivor.
+  function validatePsn(v, userId = null) {
+    if (v === undefined) return undefined;
+    const s = String(v ?? '').trim();
+    if (!s) return null;
+    if (!PSN_RE.test(s)) fail(400, 'PSN usernames are 3–16 letters, numbers, dashes or underscores, starting with a letter.');
+    const taken = db.prepare('SELECT id, display_name FROM users WHERE psn_username = ? COLLATE NOCASE').get(s);
+    if (taken && taken.id !== userId) fail(409, `${taken.display_name} already uses the PSN username ${s}.`);
+    return s;
+  }
+  const scanSettings = () => ({
+    enabled: getSetting('scanEnabled') === 'true' && !!getSetting('ollamaUrl'),
+    url: getSetting('ollamaUrl'),
+    model: getSetting('ollamaModel'),
+  });
+
   function validatePerk(v) {
     if (v == null || v === '') return null;
     if (!PERK_IDS.has(v)) fail(400, 'Unknown perk.');
@@ -508,6 +531,7 @@ export function createApp({ dataDir, secureCookies = false, autoBackups = false 
       perks: PERKS,
       achievements: ACHIEVEMENTS,
       reactions: REACTIONS,
+      scanEnabled: scanSettings().enabled,
     });
   });
 
@@ -551,7 +575,9 @@ export function createApp({ dataDir, secureCookies = false, autoBackups = false 
   api.patch('/me', requireUser, (req, res) => {
     const displayName = validateDisplayName(req.body.displayName, req.user.display_name);
     const perk = validatePerk(req.body.perk) ?? req.user.perk;
-    db.prepare('UPDATE users SET display_name = ?, perk = ? WHERE id = ?').run(displayName, perk, req.user.id);
+    const psn = validatePsn(req.body.psnUsername, req.user.id);
+    db.prepare('UPDATE users SET display_name = ?, perk = ?, psn_username = ? WHERE id = ?')
+      .run(displayName, perk, psn === undefined ? req.user.psn_username : psn, req.user.id);
     res.json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id)) });
   });
 
@@ -863,9 +889,9 @@ export function createApp({ dataDir, secureCookies = false, autoBackups = false 
     const password = validatePassword(req.body.password);
     const role = req.body.role === 'admin' ? 'admin' : 'player';
     if (db.prepare('SELECT 1 FROM users WHERE username = ?').get(username)) fail(409, 'That username is taken.');
-    const info = db.prepare('INSERT INTO users (username, display_name, password_hash, role, perk) VALUES (?, ?, ?, ?, ?)')
+    const info = db.prepare('INSERT INTO users (username, display_name, password_hash, role, perk, psn_username) VALUES (?, ?, ?, ?, ?, ?)')
       .run(username, validateDisplayName(req.body.displayName, username), hashPassword(password), role,
-        validatePerk(req.body.perk) ?? PERKS[Math.floor(Math.random() * PERKS.length)].id);
+        validatePerk(req.body.perk) ?? PERKS[Math.floor(Math.random() * PERKS.length)].id, validatePsn(req.body.psnUsername) ?? null);
     audit(req, 'user.create', `@${username}`, role === 'admin' ? 'as admin' : null);
     res.status(201).json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(info.lastInsertRowid)) });
   });
@@ -882,9 +908,10 @@ export function createApp({ dataDir, secureCookies = false, autoBackups = false 
       const clash = db.prepare('SELECT id FROM users WHERE username = ?').get(username);
       if (clash && clash.id !== user.id) fail(409, 'That username is taken.');
     }
-    db.prepare('UPDATE users SET username = ?, display_name = ?, role = ?, disabled = ?, perk = ? WHERE id = ?').run(
+    const psn = validatePsn(req.body.psnUsername, user.id);
+    db.prepare('UPDATE users SET username = ?, display_name = ?, role = ?, disabled = ?, perk = ?, psn_username = ? WHERE id = ?').run(
       username, validateDisplayName(req.body.displayName, user.display_name), role, disabled ? 1 : 0,
-      validatePerk(req.body.perk) ?? user.perk, user.id);
+      validatePerk(req.body.perk) ?? user.perk, psn === undefined ? user.psn_username : psn, user.id);
     if (req.body.password) {
       db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hashPassword(validatePassword(req.body.password)), user.id);
     }
@@ -897,6 +924,7 @@ export function createApp({ dataDir, secureCookies = false, autoBackups = false 
       role !== user.role && `role → ${role}`,
       disabled !== !!user.disabled && (disabled ? 'disabled' : 're-enabled'),
       req.body.password && 'password reset',
+      psn !== undefined && (psn ?? null) !== (user.psn_username ?? null) && (psn ? `PSN → ${psn}` : 'PSN removed'),
     ].filter(Boolean);
     audit(req, 'user.update', `@${user.username}`, changes.join(', ') || 'profile details');
     res.json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id)) });
@@ -973,10 +1001,25 @@ export function createApp({ dataDir, secureCookies = false, autoBackups = false 
     res.json({ image: mapImage(map.id) });
   });
 
+  admin.get('/settings', (req, res) => {
+    res.json({
+      ollamaUrl: getSetting('ollamaUrl'), ollamaModel: getSetting('ollamaModel'), scanEnabled: getSetting('scanEnabled') === 'true',
+    });
+  });
+
   admin.put('/settings', (req, res) => {
     if (req.body.siteName !== undefined) setSetting('siteName', str(req.body.siteName, 40, 'Site name') ?? DEFAULT_SETTINGS.siteName);
     if (req.body.motd !== undefined) setSetting('motd', str(req.body.motd, 280, 'Message of the day') ?? '');
     if (req.body.publicView !== undefined) setSetting('publicView', bool(req.body.publicView) ? 'true' : 'false');
+    if (req.body.ollamaUrl !== undefined) {
+      const url = str(req.body.ollamaUrl, 200, 'Ollama address') ?? '';
+      if (url && !/^https?:\/\/[^\s/]+(\/\S*)?$/i.test(url)) fail(400, 'The Ollama address must look like http://host:11434');
+      setSetting('ollamaUrl', url.replace(/\/+$/, ''));
+    }
+    if (req.body.ollamaModel !== undefined) {
+      setSetting('ollamaModel', str(req.body.ollamaModel, 100, 'Model') ?? DEFAULT_SETTINGS.ollamaModel);
+    }
+    if (req.body.scanEnabled !== undefined) setSetting('scanEnabled', bool(req.body.scanEnabled) ? 'true' : 'false');
     audit(req, 'settings.update', null, Object.keys(req.body).filter((k) => k in DEFAULT_SETTINGS).join(', '));
     res.json({ ok: true });
   });
@@ -993,12 +1036,13 @@ export function createApp({ dataDir, secureCookies = false, autoBackups = false 
 
   const ctx = {
     db, dataDir, fail, HttpError, audit, str, int, bool, page, publicUser, startSession, scoreById, runLabel,
-    requireUser, requireAdmin, validateUsername, validatePassword, validateDisplayName, validatePerk, PERKS,
+    requireUser, requireAdmin, validateUsername, validatePassword, validateDisplayName, validatePerk, PERKS, scanSettings,
   };
   const backups = createBackups({ db, dataDir });
   registerSocialRoutes(api, ctx);
   registerInviteRoutes(api, admin, ctx);
   registerBackupRoutes(admin, { ...ctx, backups });
+  registerScanRoutes(api, admin, ctx);
   if (autoBackups) backups.schedule();
 
   api.use('/admin', admin);
@@ -1011,15 +1055,18 @@ export function createApp({ dataDir, secureCookies = false, autoBackups = false 
 
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, _next) => {
-    if (req.file) fs.rm(req.file.path, { force: true }, () => {});
+    if (req.file?.path) fs.rm(req.file.path, { force: true }, () => {});
     let status = err.status ?? err.statusCode ?? 500;
     let message = err.message;
     if (err instanceof multer.MulterError) {
       status = 400;
-      message = err.code === 'LIMIT_FILE_SIZE' ? 'Images must be 8 MB or smaller.' : 'Upload failed.';
-    } else if (status >= 500) {
+      message = err.code === 'LIMIT_FILE_SIZE' ? 'That file is too large.' : 'Upload failed.';
+    } else if (status >= 500 && !(err instanceof HttpError) && !err.expose) {
+      // Unexpected failures are logged and hidden; deliberate ones (HttpError, expose) keep their message.
       console.error(err);
       message = 'Something went wrong on the server.';
+    } else if (status >= 500) {
+      console.warn(`${req.method} ${req.path}: ${message}`);
     }
     res.status(status).json({ error: message });
   });

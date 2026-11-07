@@ -52,6 +52,13 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
     title: editing ? 'Edit run' : 'Log a run',
     body: html`
       <form class="form" id="run-form" novalidate>
+        ${!editing && state.config.scanEnabled ? html`<div class="scan-box">
+          <label class="btn btn-red scan-pick">📷 Fill from a game-over screenshot
+            <input type="file" id="scan-file" accept="image/png,image/jpeg,image/webp" aria-label="Game-over screenshot"></label>
+          <span class="muted">Reads the round and each player's points, kills and downs, and finds survivors by PSN username.
+            You pick the map.</span>
+          <div id="scan-status" class="scan-status" role="status" aria-live="polite"></div>
+        </div>` : ''}
         <div class="form-grid">
           <label class="field" style="grid-column:1/-1"><span>Map</span>
             <select name="mapId" required>
@@ -172,6 +179,76 @@ export async function openRunForm({ score = null, mapId = null, playerCount = 1 
     readSquad();
     renderSquad();
   };
+
+  // ---- Fill from a game-over screenshot (read by a vision model in Ollama on the server).
+  const scanStatus = $('#scan-status', form);
+  const applyScan = (r, file) => {
+    const read = r.players.slice(0, 4);
+    let mine = read.findIndex((p) => p.match?.id === ownerId());
+    // Admins logging for someone else: make the first recognised survivor the owner.
+    if (mine < 0 && form.userId && read.some((p) => p.match)) {
+      mine = read.findIndex((p) => p.match);
+      form.userId.value = String(read[mine].match.id);
+    }
+    // Owner first, then everyone else in scoreboard order.
+    const ordered = mine >= 0 ? [read[mine], ...read.filter((_, i) => i !== mine)] : [null, ...read].slice(0, 4);
+    count = Math.max(1, ordered.length);
+    const n = (x) => (x == null ? '' : String(x));
+    squad.length = 0;
+    ordered.forEach((p, i) => squad.push({
+      ...(i > 0 ? { name: p.match ? `${p.match.displayName} (@${p.match.username})` : p.name } : {}),
+      kills: n(p?.kills), points: n(p?.points), downs: n(p?.downs), character: '',
+    }));
+    if (r.round) form.round.value = r.round;
+    // Solo runs keep their numbers on the run; co-op totals are left to add up from the squad.
+    for (const k of STATS) form[k].value = count === 1 ? squad[0][k] : '';
+    if (count === 1) Object.assign(squad[0], { kills: '', points: '', downs: '' });
+    renderSquad();
+
+    let attached = false;
+    if (!form.proofImage.files.length && window.DataTransfer) {
+      try {
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        form.proofImage.files = dt.files;
+        attached = true;
+      } catch {
+        // Some browsers don't allow setting files; the proof stays optional.
+      }
+    }
+    const warnings = [
+      !r.round && "Couldn't read the round — fill it in.",
+      mine < 0 && !form.userId && "Your PSN username isn't on this scoreboard (set it on your Account page). Check who's in the squad.",
+      r.players.some((p) => [p.points, p.kills, p.downs].includes(null)) && 'Some numbers were unreadable — check the blanks.',
+    ].filter(Boolean);
+    scanStatus.innerHTML = String(html`
+      <div><strong>Read:</strong> ${r.round ? `round ${r.round}` : 'no round'} · ${r.players.length} player${r.players.length === 1 ? '' : 's'}</div>
+      <ul class="scan-players">${r.players.map((p) => html`<li><span class="type">${p.name}</span> →
+        ${p.match ? html`<strong>${p.match.displayName}</strong>${p.match.exact ? html` <span class="badge badge-ok">✓ PSN</span>`
+          : html` <span class="badge badge-admin" title="The name was read slightly differently from ${p.match.psnUsername}">close match — check</span>`}`
+          : html`<span class="muted">guest (no survivor has this PSN username)</span>`}</li>`)}</ul>
+      ${warnings.map((w) => html`<div class="warn-line">⚠ ${w}</div>`)}
+      <div class="muted">${attached ? 'Attached as the proof screenshot. ' : ''}Now pick the map and check the numbers before submitting.</div>`);
+    if (!form.mapId.value) form.mapId.focus();
+  };
+  $('#scan-file', form)?.addEventListener('change', async (e) => {
+    const original = e.target.files[0];
+    e.target.value = '';
+    if (!original) return;
+    const pick = e.target.closest('.scan-pick');
+    pick.classList.add('busy');
+    scanStatus.innerHTML = String(html`<span class="loading-inline"></span> Reading the scoreboard… a vision model can take up to a minute.`);
+    try {
+      const file = await prepareImage(original);
+      const fd = new FormData();
+      fd.set('image', file);
+      applyScan(await api.post('/scan', fd), file);
+    } catch (err) {
+      scanStatus.innerHTML = String(html`<div class="warn-line">⚠ ${err.message}</div>`);
+    } finally {
+      pick.classList.remove('busy');
+    }
+  });
 
   form.mapId.addEventListener('change', syncMap);
   form.userId?.addEventListener('change', () => {
