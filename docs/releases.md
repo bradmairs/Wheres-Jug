@@ -1,13 +1,24 @@
 # Releases and versions
 
-Where's Jug? has one version, in [`/VERSION`](../VERSION) (e.g. `1.0`, `1.01`, `1.1`).
-The server reads it at startup, returns it from `/api/config` and the site shows it in the footer.
+Where's Jug has one version, in [`/VERSION`](../VERSION): **Section.Feature.Fix**, e.g. `2.6.1`, the same rule as SirisOS
+and SirisAI (Brad's, since 2026-11-22; this repo since 2026-11-28).
 
-Each change bumps it in the same pull request, the same way as the other apps:
+## Every change bumps it
 
-- **+0.01** (`scripts/bump-version.sh patch`): fixes, tweaks and small changes.
-- **+0.1** (`scripts/bump-version.sh minor`): a new feature, page or integration.
+Each pull request moves the version up by one of:
 
-The script writes `VERSION` and starts `docs/releases/<version>.md`; fill it in.
-Merging a `VERSION` change to main tags `v<version>` and publishes the GitHub
-release from those notes (`.github/workflows/release.yml`).
+- **Fix** (`scripts/bump-version.sh fix`): a fix or a minor change, e.g. 2.6.1 → 2.6.2.
+- **Feature** (`scripts/bump-version.sh feature`): a new feature or a bigger upgrade, e.g. 2.6.1 → 2.7.0.
+- **Section** (`scripts/bump-version.sh section`): a significant new section of the app, e.g. 2.6.1 → 3.0.0.
+
+Each part counts on its own and never rolls over into the next (2.9.0 plus a feature is 2.10.0), so a change in the
+whole number always means a new section. The script writes every copy of the version and starts
+`docs/releases/<version>.md`: fill in what changed, why, and how to update.
+
+If main moved on while your branch waited, CI's version check fails: `scripts/bump-version.sh rebase` renumbers the
+branch onto the next version after main's, keeping its size of change.
+
+## Releases
+
+Merging a `VERSION` change to main tags `v<version>` and publishes the GitHub release from its notes
+(`.github/workflows/release.yml`).

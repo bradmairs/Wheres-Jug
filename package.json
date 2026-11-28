@@ -1,6 +1,6 @@
 {
   "name": "wheres-jug",
-  "version": "1.0.0",
+  "version": "1.3.2",
   "description": "Where's Jug? — a Black Ops 1 & 2 Zombies high score leaderboard",
   "private": true,
   "type": "module",
